@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+/daten/
+/build/
+/dist/
+*.spec.bak
+.venv/
+venv/
+offline-build-kit/wheels/
+offline-build-kit/wheels-mac/
+.pytest_cache/
+node_modules/
+.venv-build/

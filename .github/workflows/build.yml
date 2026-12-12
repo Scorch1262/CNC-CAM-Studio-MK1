@@ -1,0 +1,125 @@
+name: Prüfen, Bauen & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Abhängigkeiten
+        run: pip install flask pytest
+      - name: Python-Syntax
+        run: python -m compileall -q cam_studio run.py build.py
+      - name: JavaScript-Syntax
+        run: for f in cam_studio/static/js/*.js; do node --check "$f"; done
+      - name: Backend-Tests
+        run: python -m pytest -q tests
+      - name: CAM-Test (STEP → G-Code)
+        run: node tests/cam_test.js
+      - name: Simulations-Test (Materialabtrag, Kollisionen, Soll-Ist)
+        run: node tests/sim_test.mjs
+      - name: Profile prüfen
+        run: python -c "import json; [json.load(open('cam_studio/defaults/'+f, encoding='utf-8')) for f in ('materials.json','tools.json')]"
+
+  windows:
+    name: Windows-exe
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Abhängigkeiten
+        run: pip install -r requirements-build.txt
+      - name: exe bauen
+        run: python build.py
+      - name: Kurztest (Programmkern startet)
+        shell: pwsh
+        run: |
+          python -c "import cam_studio.server as s; c=s.app.test_client(); assert c.get('/').status_code==200; print('ok')"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CNC-CAM-Studio-MK1-Windows
+          path: dist/CNC-CAM-Studio-MK1.exe
+
+  offline-kit:
+    name: Offline-Build-Kit (Windows)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Pakete für den Offline-Bau herunterladen
+        run: python -m pip download -r requirements-build.txt -d offline-build-kit/wheels
+      - name: Kit zusammenstellen
+        shell: bash
+        run: |
+          VER=$(tr -d '\r\n ' < VERSION)
+          DST="CNC-CAM-Studio-MK1-Offline-Build-Kit-v$VER"
+          mkdir "$DST"
+          git archive --format=tar HEAD | tar -x -C "$DST"
+          cp -r offline-build-kit/wheels "$DST/offline-build-kit/wheels"
+          7z a -tzip "$DST.zip" "$DST" > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CNC-CAM-Studio-MK1-Offline-Build-Kit
+          path: CNC-CAM-Studio-MK1-Offline-Build-Kit-*.zip
+
+  macos:
+    name: Mac-App
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Abhängigkeiten
+        run: pip install -r requirements-build.txt
+      - name: App bauen
+        run: python build.py
+      - name: App packen
+        run: ditto -c -k --sequesterRsrc --keepParent dist/CNC-CAM-Studio-MK1.app CNC-CAM-Studio-MK1-macOS.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CNC-CAM-Studio-MK1-macOS
+          path: CNC-CAM-Studio-MK1-macOS.zip
+
+  release:
+    name: Release
+    needs: [windows, macos, offline-kit]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artefakte
+      - name: Dateien sammeln
+        run: |
+          mkdir -p out
+          cp artefakte/CNC-CAM-Studio-MK1-Windows/CNC-CAM-Studio-MK1.exe "out/CNC-CAM-Studio-MK1-${GITHUB_REF_NAME}.exe"
+          cp artefakte/CNC-CAM-Studio-MK1-macOS/CNC-CAM-Studio-MK1-macOS.zip "out/CNC-CAM-Studio-MK1-${GITHUB_REF_NAME}-macOS.zip"
+          cp artefakte/CNC-CAM-Studio-MK1-Offline-Build-Kit/*.zip out/
+          ls -la out
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*
+          generate_release_notes: true
