@@ -1,12 +1,13 @@
 // Material- und Werkzeugprofile (mitgelieferte + eigene)
 import { $, $$, api, calc, dialog, esc, run, toast, TOOL_TYPES } from './api.js';
 
-export const store = { materials: [], tools: [], settings: {} };
+export const store = { materials: [], tools: [], hiddenTools: [], settings: {} };
 
 export async function loadProfiles() {
-  const [m, t] = await Promise.all([api('/api/materials'), api('/api/tools')]);
+  const [m, t, h] = await Promise.all([api('/api/materials'), api('/api/tools'), api('/api/tools/hidden')]);
   store.materials = m;
   store.tools = t;
+  store.hiddenTools = h;
   window.dispatchEvent(new Event('profiles-changed'));
 }
 
@@ -32,6 +33,7 @@ export function initProfiles() {
     $$('[data-ptab]').forEach((x) => x.classList.toggle('on', x === b));
     ptab = b.dataset.ptab;
     $('#prof-tool-wrap').classList.toggle('hidden', ptab !== 'materials');
+    $('#prof-builtin-wrap').classList.toggle('hidden', ptab !== 'tools');
     render();
   }));
   $('#prof-search').addEventListener('input', render);
@@ -45,11 +47,40 @@ export function initProfiles() {
     if (b.dataset.pact === 'edit') edit(item, kind);
     else if (b.dataset.pact === 'copy') edit({ ...item, name: item.name + ' (Kopie)', builtin: false, id: null }, kind, true);
     else if (b.dataset.pact === 'del') {
-      const ok = await dialog('Profil löschen', `<div>„${esc(item.name)}“ wirklich löschen?</div>`, [{ label: 'Löschen', cls: 'danger', value: true }]);
+      const html = item.builtin
+        ? `<div>Mitgeliefertes Werkzeug „${esc(item.name)}“ aus der Bibliothek löschen?</div>
+           <div class="help">Es wird nur ausgeblendet und lässt sich über „Wiederherstellen“ jederzeit zurückholen.</div>`
+        : `<div>„${esc(item.name)}“ wirklich löschen?</div>`;
+      const ok = await dialog('Profil löschen', html, [{ label: 'Löschen', cls: 'danger', value: true }]);
       if (ok && await run(() => api(`/api/${kind}/${id}`, { method: 'DELETE' }), 'Profil gelöscht')) await loadProfiles();
+    } else if (b.dataset.pact === 'restore') {
+      if (await run(() => api('/api/tools/restore', { body: { ids: [id] } }), 'Werkzeug wiederhergestellt')) await loadProfiles();
     }
   });
-  window.addEventListener('profiles-changed', () => { fillToolSelect(); render(); });
+  $('#prof-hide-builtin').addEventListener('click', async () => {
+    const n = store.tools.filter((t) => t.builtin).length;
+    if (!n) return toast('Es sind keine mitgelieferten Werkzeuge mehr in der Bibliothek', 'warn');
+    const own = store.tools.filter((t) => !t.builtin).length;
+    const ok = await dialog('Mitgelieferte Werkzeuge löschen', `<div>Alle ${n} mitgelieferten Werkzeuge aus der Bibliothek löschen und nur mit eigenen Werkzeugen arbeiten?</div>
+      ${own ? '' : '<div class="warnbox">Du hast noch keine eigenen Werkzeuge. Lege danach mit „+ Neues Profil“ eines an – ohne Werkzeug kann das CAM nicht rechnen.</div>'}
+      <div class="help">Die Werkzeuge werden nur ausgeblendet und lassen sich jederzeit wiederherstellen. Tipp: Vorher die passenden mit „Kopieren“ als eigene übernehmen.</div>`,
+    [{ label: `${n} Werkzeuge löschen`, cls: 'danger', value: true }]);
+    if (ok && await run(() => api('/api/tools/hide-builtin', { body: {} }), `${n} mitgelieferte Werkzeuge gelöscht`)) await loadProfiles();
+  });
+  $('#prof-restore').addEventListener('click', async () => {
+    if (!store.hiddenTools.length) return;
+    const ok = await dialog('Mitgelieferte Werkzeuge wiederherstellen', `<div>Diese gelöschten Werkzeuge wieder in die Bibliothek aufnehmen:</div>
+      <ul class="checklist">${store.hiddenTools.map((t) => `<li>${esc(t.name)}</li>`).join('')}</ul>`,
+    [{ label: 'Alle wiederherstellen', cls: 'primary', value: true }]);
+    if (ok && await run(() => api('/api/tools/restore', { body: {} }), 'Mitgelieferte Werkzeuge wiederhergestellt')) await loadProfiles();
+  });
+  window.addEventListener('profiles-changed', () => {
+    const n = store.hiddenTools.length;
+    $('#prof-restore').disabled = !n;
+    $('#prof-restore').textContent = n ? `Wiederherstellen (${n})` : 'Wiederherstellen';
+    $('#prof-hide-builtin').disabled = !store.tools.some((t) => t.builtin);
+    fillToolSelect(); render();
+  });
 }
 
 function fillToolSelect() {
@@ -98,14 +129,27 @@ function render() {
         <div class="acts">${actions('tools', t)}</div></div>`);
     }
     out.push('</div>');
+    if (!store.tools.length) out.push(`<div class="warnbox" style="margin-top:10px">Die Werkzeugbibliothek ist leer. Lege mit <b>+ Neues Profil</b> deine eigenen Werkzeuge an oder hole die mitgelieferten über <b>Wiederherstellen</b> zurück.</div>`);
+    const hid = store.hiddenTools.filter((x) => !q || JSON.stringify(x).toLowerCase().includes(q));
+    if (hid.length) {
+      out.push(`<div class="prof-cat" style="color:var(--muted)">Gelöschte mitgelieferte Werkzeuge (${hid.length})</div><div class="prof-grid">`);
+      for (const t of hid) {
+        out.push(`<div class="panel prof" style="opacity:.55">
+          <div class="t">${esc(t.name)} <span class="badge red">gelöscht</span></div>
+          <div class="hint">${TOOL_TYPES[t.type] || t.type} · Ø ${t.diameter} mm · ${t.flutes} Schneiden</div>
+          <div class="acts"><button class="btn sm teal" data-pact="restore" data-kind="tools" data-id="${t.id}">Wiederherstellen</button></div></div>`);
+      }
+      out.push('</div>');
+    }
   }
-  if (!items.length) out.push('<div class="muted">Keine Profile gefunden.</div>');
+  if (!items.length && (ptab === 'materials' || store.tools.length)) out.push('<div class="muted">Keine Profile gefunden.</div>');
   $('#prof-list').innerHTML = out.join('');
 }
 
 function actions(kind, it) {
   const b = (a, l, c = '') => `<button class="btn sm ${c}" data-pact="${a}" data-kind="${kind}" data-id="${it.id}">${l}</button>`;
-  return b('copy', 'Kopieren') + (it.builtin ? '' : b('edit', 'Bearbeiten') + b('del', 'Löschen', 'danger'));
+  if (it.builtin) return b('copy', 'Kopieren') + (kind === 'tools' ? b('del', 'Löschen', 'danger') : '');
+  return b('copy', 'Kopieren') + b('edit', 'Bearbeiten') + b('del', 'Löschen', 'danger');
 }
 
 async function edit(item, kind = ptab, isCopy = false) {

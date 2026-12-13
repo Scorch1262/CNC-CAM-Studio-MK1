@@ -140,9 +140,23 @@ def _profile_routes(kind, st):
         return ok(item=st.save(body(), pid))
 
     def delete(pid):
-        st.delete(pid)
-        return ok()
+        return ok(removed=st.delete(pid))
 
+    def hidden():
+        return jsonify(st.hidden())
+
+    def hide_all():
+        b = body()
+        return ok(count=st.hide_builtin(b.get("ids")))
+
+    def restore():
+        b = body()
+        return ok(count=st.restore(b.get("ids")))
+
+    # feste Pfade vor /<pid> registrieren
+    app.add_url_rule(f"/api/{kind}/hidden", f"{kind}_hidden", hidden, methods=["GET"])
+    app.add_url_rule(f"/api/{kind}/hide-builtin", f"{kind}_hide", hide_all, methods=["POST"])
+    app.add_url_rule(f"/api/{kind}/restore", f"{kind}_restore", restore, methods=["POST"])
     app.add_url_rule(f"/api/{kind}", f"{kind}_list", list_, methods=["GET"])
     app.add_url_rule(f"/api/{kind}", f"{kind}_create", create, methods=["POST"])
     app.add_url_rule(f"/api/{kind}/<pid>", f"{kind}_update", update, methods=["PUT"])

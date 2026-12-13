@@ -146,7 +146,8 @@ function refreshToolSelects() {
   for (const o of OPS) {
     const sel = $(`[data-tool="${o.type}"]`);
     const cur = sel.value;
-    sel.innerHTML = store.tools.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+    sel.innerHTML = store.tools.length ? store.tools.map((t) => `<option value="${t.id}">${esc(t.name)}${t.builtin ? '' : ' ★'}</option>`).join('')
+      : '<option value="">– kein Werkzeug: unter Profile anlegen –</option>';
     if (store.tools.some((t) => t.id === cur)) sel.value = cur;
     else {
       const pref = store.tools.find((t) => t.type === o.tool && Math.abs(t.diameter - 3.175) < 0.01) || store.tools.find((t) => t.type === o.tool) || store.tools[0];
@@ -285,7 +286,7 @@ async function compute() {
   if (!(st.x > 0 && st.y > 0 && st.z > 0)) return toast('Bitte gültige Rohteilmaße eingeben', 'err');
   const ops = opParams();
   for (const o of ops.filter((x) => x.enabled)) {
-    if (!o.tool) return toast('Werkzeug fehlt', 'err');
+    if (!o.tool) return toast(`${OPS.find((x) => x.type === o.type).name}: kein Werkzeug gewählt – unter Profile → Werkzeuge eines anlegen`, 'err');
     for (const k of ['feed', 'plunge', 'rpm', 'stepover']) if (k in o && !(o[k] > 0)) return toast(`${OPS.find((x) => x.type === o.type).name}: ${LABEL[k]} fehlt`, 'err');
     if ('doc' in o && !(o.doc > 0)) return toast('Zustellung muss größer 0 sein', 'err');
   }

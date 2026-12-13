@@ -198,3 +198,30 @@ def test_project_file_is_json(client):
     prj = {"app": "CNC-CAM-Studio-MK1", "format": 1, "model": {"name": "x.stp", "data": ""}}
     r = client.post("/api/save", json={"name": "x.camstudio", "content": json.dumps(prj), "kind": "project"})
     assert json.load(open(r.json["path"], encoding="utf-8"))["app"] == "CNC-CAM-Studio-MK1"
+
+
+def test_builtin_tools_removable(client):
+    builtin = [t for t in client.get("/api/tools").json if t["builtin"]]
+    first = builtin[0]["id"]
+    # einzelnes mitgeliefertes Werkzeug löschen → ausgeblendet, wiederherstellbar
+    assert client.delete(f"/api/tools/{first}").json["removed"] == "mitgeliefert"
+    assert first not in [t["id"] for t in client.get("/api/tools").json]
+    assert [t["id"] for t in client.get("/api/tools/hidden").json] == [first]
+    assert client.put(f"/api/tools/{first}", json=builtin[0]).status_code == 400  # bleibt schreibgeschützt
+    # alle löschen → nur eigene Werkzeuge
+    own = client.post("/api/tools", json={"name": "Mein Fräser 4 mm", "type": "flat", "diameter": 4, "flutes": 3,
+                                           "cut_length": 15, "angle": 0, "tip": 0}).json["item"]
+    assert client.post("/api/tools/hide-builtin", json={}).json["count"] == len(builtin) - 1
+    assert [t["id"] for t in client.get("/api/tools").json] == [own["id"]]
+    # mitgelieferte Materialien bleiben geschützt
+    mat = store.materials.defaults()[0]["id"]
+    assert client.delete(f"/api/materials/{mat}").status_code == 400
+    # Import eines Werkzeugs mit dem Namen eines gelöschten mitgelieferten → wird eigenes
+    r = client.post("/api/profiles/import", json={"tools": [dict(builtin[0], builtin=False)]})
+    assert r.json["tools"][0] == 1
+    # wiederherstellen
+    assert client.post("/api/tools/restore", json={}).json["count"] == len(builtin)
+    assert len([t for t in client.get("/api/tools").json if t["builtin"]]) == len(builtin)
+    for t in client.get("/api/tools").json:
+        if not t["builtin"]:
+            client.delete(f"/api/tools/{t['id']}")

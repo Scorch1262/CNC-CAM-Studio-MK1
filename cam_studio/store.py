@@ -97,17 +97,52 @@ def save_settings(new):
 class ProfileStore:
     """Mitgelieferte (schreibgeschützte) plus eigene Profile."""
 
-    def __init__(self, kind, required):
+    def __init__(self, kind, required, removable_builtin=False):
         self.kind = kind
         self.required = required
+        self.removable_builtin = removable_builtin  # mitgelieferte Profile dürfen „gelöscht“ (ausgeblendet) werden
         self.default_path = os.path.join(PKG, "defaults", f"{kind}.json")
         self.user_path = os.path.join(DATA, f"{kind}.json")
+        self.hidden_path = os.path.join(DATA, f"{kind}_ausgeblendet.json")
 
-    def defaults(self):
+    def hidden_ids(self):
+        if not self.removable_builtin:
+            return set()
+        return set(_read(self.hidden_path, []))
+
+    def defaults(self, include_hidden=False):
         items = _read(self.default_path, [])
+        hidden = set() if include_hidden else self.hidden_ids()
+        out = []
         for it in items:
             it["builtin"] = True
-        return items
+            if it["id"] not in hidden:
+                out.append(it)
+        return out
+
+    def hidden(self):
+        """Gelöschte (ausgeblendete) mitgelieferte Profile."""
+        ids = self.hidden_ids()
+        return [it for it in self.defaults(include_hidden=True) if it["id"] in ids]
+
+    def hide_builtin(self, ids=None):
+        """Mitgelieferte Profile ausblenden – ids=None: alle. Gibt die Anzahl neu ausgeblendeter zurück."""
+        if not self.removable_builtin:
+            raise ValueError("Mitgelieferte Profile können hier nicht gelöscht werden")
+        with _lock:
+            all_ids = [d["id"] for d in self.defaults(include_hidden=True)]
+            cur = self.hidden_ids()
+            new = set(all_ids if ids is None else [i for i in ids if i in all_ids])
+            _write(self.hidden_path, sorted(cur | new))
+            return len(new - cur)
+
+    def restore(self, ids=None):
+        """Ausgeblendete mitgelieferte Profile zurückholen – ids=None: alle."""
+        with _lock:
+            cur = self.hidden_ids()
+            keep = set() if ids is None else cur - set(ids)
+            _write(self.hidden_path, sorted(keep))
+            return len(cur - keep)
 
     def user(self):
         items = _read(self.user_path, [])
@@ -146,7 +181,7 @@ class ProfileStore:
             data["updated"] = int(time.time())
             users = _read(self.user_path, [])
             if pid:
-                if any(d["id"] == pid for d in self.defaults()):
+                if any(d["id"] == pid for d in self.defaults(include_hidden=True)):
                     raise ValueError("Mitgelieferte Profile sind schreibgeschützt – bitte kopieren")
                 for i, u in enumerate(users):
                     if u["id"] == pid:
@@ -166,9 +201,15 @@ class ProfileStore:
         with _lock:
             users = _read(self.user_path, [])
             new = [u for u in users if u["id"] != pid]
-            if len(new) == len(users):
-                raise KeyError(pid)
-            _write(self.user_path, new)
+            if len(new) != len(users):
+                _write(self.user_path, new)
+                return "eigenes"
+            if any(d["id"] == pid for d in self.defaults()):
+                if not self.removable_builtin:
+                    raise ValueError("Mitgelieferte Profile sind schreibgeschützt")
+                self.hide_builtin([pid])
+                return "mitgeliefert"
+            raise KeyError(pid)
 
     def merge(self, items):
         """Fremde eigene Profile übernehmen (Import/Dashboard). Gleicher Name → überschreiben.
@@ -218,4 +259,4 @@ TOOL_FIELDS = {
 }
 
 materials = ProfileStore("materials", MATERIAL_FIELDS)
-tools = ProfileStore("tools", TOOL_FIELDS)
+tools = ProfileStore("tools", TOOL_FIELDS, removable_builtin=True)

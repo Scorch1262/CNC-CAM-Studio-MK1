@@ -196,6 +196,10 @@
     <div class="chips"><button class="chip on" data-ptab="materials">Materialien</button><button class="chip" data-ptab="tools">Werkzeuge</button></div>
     <input type="text" id="prof-search" placeholder="Suchen …">
     <label class="row small muted" id="prof-tool-wrap">Werte berechnet für <select id="prof-tool"></select></label>
+    <span class="row hidden" id="prof-builtin-wrap">
+      <button class="btn sm danger" id="prof-hide-builtin" title="Alle mitgelieferten Werkzeuge löschen und nur mit eigenen arbeiten">Mitgelieferte löschen</button>
+      <button class="btn sm" id="prof-restore" title="Gelöschte mitgelieferte Werkzeuge zurückholen" disabled>Wiederherstellen</button>
+    </span>
     <span class="grow"></span>
     <input type="file" id="prof-import-file" accept=".json" hidden>
     <button class="btn sm" id="prof-import" title="Eigene Profile aus einer JSON-Datei übernehmen">Importieren</button>

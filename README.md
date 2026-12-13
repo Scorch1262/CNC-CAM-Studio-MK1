@@ -45,6 +45,7 @@ Es ist ein normales Programm mit eigenem Fenster, ohne Browser und ohne Internet
 - **Speichern …** mit „Speichern unter“-Dialog, mehrere Dateien auf einmal in einen Ordner. Dateiendung wählbar (.nc, .gcode, .ngc, .tap)
 - **An Dashboard**: speichert die Datei im Job-Speicher des CNC-Dashboards (`/api/jobs`), auf Wunsch gleich geladen
 - Mitgelieferte Profile wie im Dashboard (24 Materialien, 10 Werkzeuge). Eigene Profile anlegen, importieren, exportieren und **mit dem Dashboard abgleichen** (holen/senden)
+- **Eigene Werkzeugbibliothek**: Mitgelieferte Werkzeuge lassen sich einzeln oder alle auf einmal löschen (*Profile → Werkzeuge → Mitgelieferte löschen*), sodass nur noch eigene Werkzeuge zur Auswahl stehen. Sie werden nur ausgeblendet und lassen sich über *Wiederherstellen* jederzeit zurückholen. Tipp: Passende Werkzeuge vorher mit *Kopieren* als eigene übernehmen.
 - **Maschinenwerte übernehmen**: Drehzahl, $30, $110/$112, sichere Höhe und Arbeitsbereich direkt aus dem Dashboard
 
 ## Installation
@@ -77,7 +78,7 @@ Tasten in der Simulation: **Leertaste** Start/Pause · **→** nächste Bewegung
 Der erzeugte G-Code entspricht genau dem, was das CAM des Dashboards selbst erzeugt:
 
 ```
-(CNC-CAM-Studio-MK1 v1.0.0 – teil.stp)
+(CNC-CAM-Studio-MK1 v1.1.0 – teil.stp)
 (Datei 1/2 – Werkzeug: Schaftfräser 3,175 mm 2-Schneider, D=3.175 mm)
 (Werkzeugdaten: typ=flat d=3.175 schneiden=2 schneide=12 winkel=0 spitze=0)
 (Teillage: x=5 y=5 oben=-1 masse=60x40x12 lage=+Z/0)
