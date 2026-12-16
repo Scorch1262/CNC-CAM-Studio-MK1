@@ -98,5 +98,154 @@
     "cut_length": 3,
     "angle": 0,
     "tip": 0
+  },
+  {
+    "id": "t-konturfraeser-1-0-mm-raspel-typ-lpkf-contour-router",
+    "name": "Konturfräser 1,0 mm (Raspel, Typ LPKF Contour Router)",
+    "type": "router",
+    "diameter": 1.0,
+    "flutes": 1,
+    "cut_length": 6.5,
+    "angle": 0,
+    "tip": 0,
+    "rpm": 48000,
+    "feed": 800,
+    "plunge": 100
+  },
+  {
+    "id": "t-konturfraeser-2-0-mm-raspel-typ-lpkf-contour-router",
+    "name": "Konturfräser 2,0 mm (Raspel, Typ LPKF Contour Router)",
+    "type": "router",
+    "diameter": 2.0,
+    "flutes": 1,
+    "cut_length": 8.0,
+    "angle": 0,
+    "tip": 0,
+    "rpm": 23000,
+    "feed": 1000,
+    "plunge": 200
+  },
+  {
+    "id": "t-konturfraeser-3-0-mm-raspel-kreuzverzahnung",
+    "name": "Konturfräser 3,0 mm (Raspel, Kreuzverzahnung)",
+    "type": "router",
+    "diameter": 3.0,
+    "flutes": 1,
+    "cut_length": 10.0,
+    "angle": 0,
+    "tip": 0,
+    "rpm": 16000,
+    "feed": 1000,
+    "plunge": 200
+  },
+  {
+    "id": "t-spiralbohrer-0-6-mm-vhm-130-platinen-typ-lpkf-spiral-drill",
+    "name": "Spiralbohrer 0,6 mm VHM 130° (Platinen, Typ LPKF Spiral Drill)",
+    "type": "drill",
+    "diameter": 0.6,
+    "flutes": 2,
+    "cut_length": 6.0,
+    "angle": 130,
+    "tip": 0
+  },
+  {
+    "id": "t-spiralbohrer-0-8-mm-vhm-130-platinen-typ-lpkf-spiral-drill",
+    "name": "Spiralbohrer 0,8 mm VHM 130° (Platinen, Typ LPKF Spiral Drill)",
+    "type": "drill",
+    "diameter": 0.8,
+    "flutes": 2,
+    "cut_length": 7.0,
+    "angle": 130,
+    "tip": 0
+  },
+  {
+    "id": "t-spiralbohrer-1-0-mm-vhm-130-platinen-typ-lpkf-spiral-drill",
+    "name": "Spiralbohrer 1,0 mm VHM 130° (Platinen, Typ LPKF Spiral Drill)",
+    "type": "drill",
+    "diameter": 1.0,
+    "flutes": 2,
+    "cut_length": 8.0,
+    "angle": 130,
+    "tip": 0
+  },
+  {
+    "id": "t-spiralbohrer-1-2-mm-vhm-130-platinen-typ-lpkf-spiral-drill",
+    "name": "Spiralbohrer 1,2 mm VHM 130° (Platinen, Typ LPKF Spiral Drill)",
+    "type": "drill",
+    "diameter": 1.2,
+    "flutes": 2,
+    "cut_length": 9.0,
+    "angle": 130,
+    "tip": 0
+  },
+  {
+    "id": "t-spiralbohrer-1-5-mm-vhm-130-platinen-typ-lpkf-spiral-drill",
+    "name": "Spiralbohrer 1,5 mm VHM 130° (Platinen, Typ LPKF Spiral Drill)",
+    "type": "drill",
+    "diameter": 1.5,
+    "flutes": 2,
+    "cut_length": 9.5,
+    "angle": 130,
+    "tip": 0
+  },
+  {
+    "id": "t-spiralbohrer-2-0-mm-vhm-130-platinen-typ-lpkf-spiral-drill",
+    "name": "Spiralbohrer 2,0 mm VHM 130° (Platinen, Typ LPKF Spiral Drill)",
+    "type": "drill",
+    "diameter": 2.0,
+    "flutes": 2,
+    "cut_length": 10.0,
+    "angle": 130,
+    "tip": 0
+  },
+  {
+    "id": "t-spiralbohrer-3-0-mm-vhm-130-platinen-typ-lpkf-spiral-drill",
+    "name": "Spiralbohrer 3,0 mm VHM 130° (Platinen, Typ LPKF Spiral Drill)",
+    "type": "drill",
+    "diameter": 3.0,
+    "flutes": 2,
+    "cut_length": 12.0,
+    "angle": 130,
+    "tip": 0
+  },
+  {
+    "id": "t-hss-spiralbohrer-2-0-mm-118",
+    "name": "HSS-Spiralbohrer 2,0 mm 118°",
+    "type": "drill",
+    "diameter": 2.0,
+    "flutes": 2,
+    "cut_length": 24.0,
+    "angle": 118,
+    "tip": 0
+  },
+  {
+    "id": "t-hss-spiralbohrer-3-0-mm-118",
+    "name": "HSS-Spiralbohrer 3,0 mm 118°",
+    "type": "drill",
+    "diameter": 3.0,
+    "flutes": 2,
+    "cut_length": 33.0,
+    "angle": 118,
+    "tip": 0
+  },
+  {
+    "id": "t-hss-spiralbohrer-4-0-mm-118",
+    "name": "HSS-Spiralbohrer 4,0 mm 118°",
+    "type": "drill",
+    "diameter": 4.0,
+    "flutes": 2,
+    "cut_length": 43.0,
+    "angle": 118,
+    "tip": 0
+  },
+  {
+    "id": "t-hss-spiralbohrer-5-0-mm-118",
+    "name": "HSS-Spiralbohrer 5,0 mm 118°",
+    "type": "drill",
+    "diameter": 5.0,
+    "flutes": 2,
+    "cut_length": 52.0,
+    "angle": 118,
+    "tip": 0
   }
 ]

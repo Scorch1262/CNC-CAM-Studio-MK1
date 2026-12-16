@@ -31,6 +31,8 @@ jobs:
         run: node tests/cam_test.js
       - name: Simulations-Test (Materialabtrag, Kollisionen, Soll-Ist)
         run: node tests/sim_test.mjs
+      - name: Bohr-Test (Bohrungen erkennen, Bohrer, Konturfräser)
+        run: node tests/drill_test.mjs
       - name: Profile prüfen
         run: python -c "import json; [json.load(open('cam_studio/defaults/'+f, encoding='utf-8')) for f in ('materials.json','tools.json')]"
 

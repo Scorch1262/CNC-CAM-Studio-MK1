@@ -225,3 +225,30 @@ def test_builtin_tools_removable(client):
     for t in client.get("/api/tools").json:
         if not t["builtin"]:
             client.delete(f"/api/tools/{t['id']}")
+
+
+def test_drill_and_router_tools(client):
+    tools = store.tools.defaults()
+    types = {t["type"] for t in tools}
+    assert {"drill", "router"} <= types
+    router = next(t for t in tools if t["type"] == "router" and t["diameter"] == 2)
+    assert router["rpm"] > 10000 and router["feed"] > 0  # Herstellerwerte werden auf die Maschine umgerechnet
+    for t in tools:
+        assert "(" not in t["name"] or t["name"].count("(") == t["name"].count(")")
+        if t["type"] == "drill":
+            assert 60 <= t["angle"] <= 180
+    # eigener Bohrer mit Herstellerwerten, Zusatzfelder bleiben erhalten
+    drill = {"name": "Test-Bohrer 0,9", "type": "drill", "diameter": 0.9, "flutes": 2, "cut_length": 7,
+             "angle": 130, "tip": 0, "rpm": 60000, "feed": 0, "plunge": 1200}
+    r = client.post("/api/tools", json=drill)
+    item = r.json["item"]
+    assert item["rpm"] == 60000 and item["plunge"] == 1200
+    # ältere Profile (ohne Zusatzfelder) und Dashboard-Profile bleiben gültig
+    old = {"name": "Alt-Fräser", "type": "flat", "diameter": 3, "flutes": 2, "cut_length": 10, "angle": 0, "tip": 0}
+    assert client.post("/api/tools", json=old).status_code == 200
+    # unbekannter Typ / negativer Wert werden abgelehnt
+    assert client.post("/api/tools", json=dict(old, name="X", type="laser")).status_code == 400
+    assert client.post("/api/tools", json=dict(drill, name="Y", rpm=-1)).status_code == 400
+    for t in client.get("/api/tools").json:
+        if not t["builtin"]:
+            client.delete(f"/api/tools/{t['id']}")

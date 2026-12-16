@@ -7,7 +7,10 @@
  *   face    Planfräsen der Rohteil-Oberseite
  *   rough   Schruppen in Z-Ebenen (Zeilen + Konturgang, Aufmaß, Rampe)
  *   finish  Schlichten (Zeilen, Drop-Cutter für Schaft-, Kugel- und V-Fräser)
+ *   drill   Bohren: runde Bohrungen erkennen, passende Bohrer zuordnen, Bohren mit Spanbruch
  *   contour Ausschneiden entlang der Außenkontur inkl. Bohrungen, mit Haltestegen
+ * Werkzeugtypen: flat (Schaft), ball (Kugel), vbit (V/Stichel), drill (Spiralbohrer),
+ *   router (Kontur-/Raspelfräser, z. B. LPKF Contour Router – rechnet wie ein Schaftfräser)
  * Koordinaten intern: Rohteil vorne links = (0,0), Oberkante Rohteil = Z0.
  */
 'use strict';
@@ -22,6 +25,7 @@ function getOcct() {
 }
 
 let RAW = null;   // Dreiecke im Modellsystem (Float32Array, 9 Werte je Dreieck)
+let RAWFACE = null; // CAD-Fläche je Dreieck (Int32Array, nur STEP/IGES) – für exakte Bohrungsdurchmesser
 let PART = null;  // ausgerichtet: { tri, w, d, h }
 
 self.onmessage = async (ev) => {
@@ -31,6 +35,7 @@ self.onmessage = async (ev) => {
   try {
     if (m.cmd === 'load') {
       const ext = m.name.split('.').pop().toLowerCase();
+      RAWFACE = null;
       RAW = ext === 'stl' ? parseSTL(m.buffer) : await parseOCCT(m.buffer, ext, progress);
       if (!RAW || RAW.length < 9) throw new Error('Keine Geometrie in der Datei gefunden');
       PART = null;
@@ -38,6 +43,7 @@ self.onmessage = async (ev) => {
     } else if (m.cmd === 'prepare') {
       if (!RAW) throw new Error('Kein Modell geladen');
       PART = orient(RAW, m.up || '+Z', m.rotZ || 0);
+      PART.cyl = RAWFACE ? cylinders(PART.tri, RAWFACE) : [];
       const copy = PART.tri.slice();
       self.postMessage({ id, ok: true, w: PART.w, d: PART.d, h: PART.h, positions: copy }, [copy.buffer]);
     } else if (m.cmd === 'partmap') {
@@ -73,7 +79,8 @@ async function parseOCCT(buf, ext, progress) {
   let n = 0;
   for (const mesh of r.meshes) n += mesh.index.array.length;
   const out = new Float32Array(n * 3);
-  let o = 0;
+  const face = new Int32Array(n / 3).fill(-1);
+  let o = 0, tri = 0, fid = 0;
   for (const mesh of r.meshes) {
     const p = mesh.attributes.position.array;
     const idx = mesh.index.array;
@@ -81,7 +88,13 @@ async function parseOCCT(buf, ext, progress) {
       const v = idx[k] * 3;
       out[o++] = p[v]; out[o++] = p[v + 1]; out[o++] = p[v + 2];
     }
+    for (const bf of mesh.brep_faces || []) {
+      for (let t = bf.first; t <= bf.last; t++) face[tri + t] = fid;
+      fid++;
+    }
+    tri += idx.length / 3;
   }
+  RAWFACE = fid ? face : null;
   progress(90, 'Geometrie gelesen');
   return out;
 }
@@ -135,6 +148,65 @@ function orient(raw, up, rotZ) {
   const b = bbox(t);
   for (let i = 0; i < t.length; i += 3) { t[i] -= b[0]; t[i + 1] -= b[1]; t[i + 2] -= b[5]; }
   return { tri: t, w: b[3] - b[0], d: b[4] - b[1], h: b[5] - b[2] };
+}
+
+/* Senkrechte Zylinderflächen (Bohrungen) aus den CAD-Flächen: Mittelpunkt, Radius, Z-Bereich */
+function cylinders(tri, face) {
+  const byFace = new Map();
+  for (let t = 0; t < face.length; t++) {
+    const f = face[t];
+    if (f < 0) continue;
+    if (!byFace.has(f)) byFace.set(f, []);
+    byFace.get(f).push(t);
+  }
+  const out = [];
+  for (const ts of byFace.values()) {
+    if (ts.length < 4) continue;
+    let zmin = Infinity, zmax = -Infinity, n = 0;
+    let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sxz = 0, syz = 0, sz = 0;
+    const pts = [];
+    for (const t of ts) for (let v = 0; v < 3; v++) {
+      const x = tri[t * 9 + v * 3], y = tri[t * 9 + v * 3 + 1], z = tri[t * 9 + v * 3 + 2];
+      if (z < zmin) zmin = z; if (z > zmax) zmax = z;
+      pts.push(x, y);
+    }
+    if (zmax - zmin < 0.05) continue;
+    // Kreis-Ausgleich nach Kasa: x² + y² + D x + E y + F = 0
+    for (let k = 0; k < pts.length; k += 2) {
+      const x = pts[k], y = pts[k + 1], w = x * x + y * y;
+      sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; sxz += x * w; syz += y * w; sz += w; n++;
+    }
+    const A = [[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]], B = [-sxz, -syz, -sz];
+    const sol = solve3(A, B);
+    if (!sol) continue;
+    const cx = -sol[0] / 2, cy = -sol[1] / 2, r2 = cx * cx + cy * cy - sol[2];
+    if (!(r2 > 1e-4)) continue;
+    const r = Math.sqrt(r2);
+    if (r > 60) continue;
+    let dev = 0, amin = Infinity, amax = -Infinity;
+    for (let k = 0; k < pts.length; k += 2) {
+      dev = Math.max(dev, Math.abs(Math.hypot(pts[k] - cx, pts[k + 1] - cy) - r));
+    }
+    if (dev > 0.005 + 0.002 * r) continue;
+    out.push({ x: cx, y: cy, r, zTop: zmax, zBot: zmin });
+  }
+  return out;
+}
+
+function solve3(A, b) {
+  const M = A.map((row, i) => [...row, b[i]]);
+  for (let c = 0; c < 3; c++) {
+    let p = c;
+    for (let r = c + 1; r < 3; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    if (Math.abs(M[p][c]) < 1e-12) return null;
+    [M[c], M[p]] = [M[p], M[c]];
+    for (let r = 0; r < 3; r++) {
+      if (r === c) continue;
+      const f = M[r][c] / M[c][c];
+      for (let k = c; k < 4; k++) M[r][k] -= f * M[c][k];
+    }
+  }
+  return [M[0][3] / M[0][0], M[1][3] / M[1][1], M[2][3] / M[2][2]];
 }
 
 /* ============================================================ Raster-Grundlagen */
@@ -322,7 +394,11 @@ function toolProfile(tool) {
     const reach = Math.min(r, tip + Math.max(0.5, tool.cut_length || 3) * Math.tan(half));
     return { r: reach, prof: (d) => (d <= tip ? 0 : (d - tip) / Math.tan(half)) };
   }
-  return { r, prof: () => 0 };
+  if (tool.type === 'drill') {
+    const half = Math.min(179, Math.max(60, +tool.angle || 118)) / 2 * Math.PI / 180;
+    return { r, prof: (d) => d / Math.tan(half), tipLen: r / Math.tan(half) };
+  }
+  return { r, prof: () => 0 };  // flat und router (Kontur-/Raspelfräser)
 }
 
 /* ============================================================ CAM */
@@ -338,7 +414,10 @@ function runCam(P, progress) {
   const floorZ = Math.max(-top - PART.h, -sz);
   const ops = (P.ops || []).filter((o) => o.enabled);
   if (!ops.length) throw new Error('Keine Bearbeitung ausgewählt');
-  const maxR = Math.max(...ops.map((o) => toolProfile(o.tool).r));
+  const mill = ops.filter((o) => o.type !== 'drill');
+  for (const o of mill) if (o.tool && o.tool.type === 'drill') throw new Error(`${OPNAME[o.type]}: Ein Bohrer kann nicht fräsen – bitte einen Fräser wählen`);
+  const drillTools = ops.filter((o) => o.type === 'drill').flatMap((o) => (o.drills || []).map((d) => d.tool).concat(o.tool ? [o.tool] : []));
+  const maxR = Math.max(0.5, ...mill.map((o) => toolProfile(o.tool).r), ...drillTools.map((t) => t.diameter / 2));
 
   let res = +P.res || 0;
   const ext = maxR + 1.5;
@@ -346,7 +425,7 @@ function runCam(P, progress) {
     res = Math.sqrt((sx + 2 * ext) * (sy + 2 * ext) / 2.2e6);
     res = Math.max(0.05, Math.ceil(res * 20) / 20);
   }
-  const minD = Math.min(...ops.map((o) => o.tool.diameter));
+  const minD = mill.length ? Math.min(...mill.map((o) => o.tool.diameter)) : Infinity;
   if (res > minD / 3) warn.push(`Rasterauflösung ${res} mm ist grob für den ${minD} mm-Fräser – ggf. kleineres Rohteil oder feinere Auflösung wählen.`);
   const nx = Math.ceil((sx + 2 * ext) / res) + 1, ny = Math.ceil((sy + 2 * ext) / res) + 1;
   const g = new Grid(-ext, -ext, res, nx, ny);
@@ -358,10 +437,11 @@ function runCam(P, progress) {
 
   const safe = +P.safeZ || 5;
   const ctx = { P, g, H, sx, sy, sz, top, floorZ, partMask, safe, res, warn, ox, oy, PART,
-    hasFace: ops.some((o) => o.type === 'face') && top > 0.01, hasRough: ops.some((o) => o.type === 'rough') };
+    hasFace: ops.some((o) => o.type === 'face') && top > 0.01, hasRough: ops.some((o) => o.type === 'rough'), info: [], drilled: [] };
+  const work = expandDrill(ctx, ops);
   const results = [];
-  const share = 90 / ops.length;
-  ops.forEach((op, n) => {
+  const share = 90 / Math.max(1, work.length);
+  work.forEach((op, n) => {
     const base = 5 + n * share;
     const pr = (f, t) => progress(base + f * share, t);
     const path = new Path(safe);
@@ -370,18 +450,22 @@ function runCam(P, progress) {
     else if (op.type === 'rough') opRough(ctx, op, path, pr);
     else if (op.type === 'finish') opFinish(ctx, op, path, pr);
     else if (op.type === 'contour') opContour(ctx, op, path, pr);
+    else if (op.type === 'drill') opDrill(ctx, op, path, pr);
     path.retract();
     results.push({ op, path });
-    if (op.tool.cut_length && op.type !== 'face') {
+    if (op.tool.cut_length && op.type !== 'face' && op.type !== 'drill') {
       const depth = op.type === 'contour' ? sz + (+op.overcut || 0) : -floorZ;
       if (depth > op.tool.cut_length + 0.01) warn.push(`${OPNAME[op.type]}: Tiefe ${depth.toFixed(1)} mm ist größer als die Schneidenlänge des Fräsers (${op.tool.cut_length} mm).`);
     }
   });
   if (ops.some((o) => o.type === 'finish') && !ctx.hasRough && -floorZ > Math.max(...ops.map((o) => +o.doc || 1)) + 0.01)
     warn.push('Schlichten ohne Schruppen: Der Fräser würde in voller Tiefe ins Material fahren. Bitte Schruppen aktivieren.');
+  if (!results.length) throw new Error(ctx.info.length ? ctx.info.join(' ') : 'Keine Werkzeugwege erzeugt');
   progress(96, 'Erzeuge G-Code …');
   const out = buildGcode(ctx, results);
   out.warnings = warn;
+  out.info = ctx.info;
+  out.holes = ctx.holes ? ctx.holes.map((h) => ({ x: h.x, y: h.y, d: h.d, through: h.through, top: h.top, bottom: h.bottom, tool: h.tool || null })) : [];
   out.res = res;
   out.ms = Math.round(performance.now() - t0);
   out.stock = { x: sx, y: sy, z: sz, top };
@@ -389,7 +473,7 @@ function runCam(P, progress) {
   return out;
 }
 
-const OPNAME = { face: 'Planfräsen', rough: 'Schruppen', finish: 'Schlichten', contour: 'Kontur ausschneiden' };
+const OPNAME = { face: 'Planfräsen', rough: 'Schruppen', finish: 'Schlichten', drill: 'Bohren', contour: 'Kontur ausschneiden' };
 
 function levels(zFrom, zTo, doc) {
   const out = [];
@@ -650,6 +734,22 @@ function opContour(ctx, op, path, pr) {
   const x0 = g.x(1), y0 = g.y(1), x1 = g.x(nx - 2), y1 = g.y(ny - 2);
   loops = loops.filter((l) => !l.some(([x, y]) => x <= x0 + 1e-6 || y <= y0 + 1e-6 || x >= x1 - 1e-6 || y >= y1 - 1e-6));
   if (!loops.length) { ctx.warn.push('Kontur: keine Außenkontur gefunden.'); return; }
+  if (ctx.skipDrilled && ctx.drilled.length) {
+    // bereits auf Maß gebohrte Löcher nicht noch einmal ausfräsen
+    const before = loops.length;
+    loops = loops.filter((l) => {
+      if (area(l) < 0) return true; // Außenkontur (im Uhrzeigersinn) immer behalten
+      let cx = 0, cy = 0;
+      for (const [x, y] of l) { cx += x; cy += y; }
+      cx /= l.length; cy /= l.length;
+      let rm = 0;
+      for (const [x, y] of l) rm += Math.hypot(x - cx, y - cy);
+      rm /= l.length;
+      return !ctx.drilled.some((h) => Math.hypot(h.x - cx, h.y - cy) < 0.5 && Math.abs(rm + r + allow - h.d / 2) < Math.max(0.3, 3 * res));
+    });
+    if (before > loops.length) { const k = before - loops.length; ctx.info.push(`Kontur: ${k} gebohrte${k === 1 ? 's Loch wird' : ' Löcher werden'} nicht noch einmal ausgefräst.`); }
+    if (!loops.length) return;
+  }
   const info = loops.map((l) => ({ l, depth: loops.filter((o) => o !== l && Math.abs(area(o)) > Math.abs(area(l)) && inside(l[0], o)).length }));
   // Material rechts (Gleichlauf): Außenkontur im Uhrzeigersinn, Bohrungen gegen den Uhrzeigersinn
   info.forEach((it) => { it.outer = area(it.l) < 0; });
@@ -710,12 +810,215 @@ function emitLoop(path, l, z, tabTop, tabIv, op) {
   }
 }
 
+/* ---------------------------------------------------------- Bohren */
+/* Runde Bohrungen in der Höhenkarte suchen: Für jede Höhe ebener Flächen werden die Senken
+ * darunter (nicht am Rand) als Bereiche gesammelt; kreisrunde Bereiche sind Bohrungen.
+ * Durchmesser/Mitte werden – wenn vorhanden – auf die exakte Zylinderfläche aus der STEP-Datei gesetzt. */
+function findHoles(ctx) {
+  if (ctx.holes) return ctx.holes;
+  const { g, H, floorZ, res, partMask, ox, oy, top } = ctx;
+  const { nx, ny } = g;
+  const hist = new Map();
+  for (let k = 0; k < H.length; k++) if (partMask[k]) { const q = Math.round(H[k] * 50); hist.set(q, (hist.get(q) || 0) + 1); }
+  const minCells = Math.max(30, Math.round(0.5 / (res * res)));
+  const lv = [];
+  for (const z of [...hist.entries()].filter(([, c]) => c >= minCells).map(([q]) => q / 50).sort((a, b) => b - a)) {
+    if (z > floorZ + 0.05 && !lv.some((v) => Math.abs(v - z) < 0.05)) lv.push(z);
+  }
+  lv.splice(16);
+  const lab = new Uint8Array(nx * ny), queue = new Int32Array(nx * ny);
+  const found = [];
+  const cyl = (ctx.PART.cyl || []).map((c) => ({ x: c.x + ox, y: c.y + oy, r: c.r }));
+  const maxCells = Math.PI * 40 * 40 / (res * res);
+  for (const z of lv) {
+    lab.fill(0);
+    const thr = z - 0.05;
+    for (let k0 = 0; k0 < H.length; k0++) {
+      if (lab[k0] || H[k0] >= thr) continue;
+      let qh = 0, qt = 0, border = false, sx = 0, sy = 0;
+      queue[qt++] = k0; lab[k0] = 1;
+      while (qh < qt) {
+        const k = queue[qh++], i = k % nx, j = (k - i) / nx;
+        if (i === 0 || j === 0 || i === nx - 1 || j === ny - 1) { border = true; }
+        sx += i; sy += j;
+        if (i > 0 && !lab[k - 1] && H[k - 1] < thr) { lab[k - 1] = 1; queue[qt++] = k - 1; }
+        if (i < nx - 1 && !lab[k + 1] && H[k + 1] < thr) { lab[k + 1] = 1; queue[qt++] = k + 1; }
+        if (j > 0 && !lab[k - nx] && H[k - nx] < thr) { lab[k - nx] = 1; queue[qt++] = k - nx; }
+        if (j < ny - 1 && !lab[k + nx] && H[k + nx] < thr) { lab[k + nx] = 1; queue[qt++] = k + nx; }
+      }
+      const n = qt;
+      if (border || n < 8 || n > maxCells) continue;
+      const ci = sx / n, cj = sy / n;
+      let rmax = 0;
+      const hs = new Float32Array(n);
+      for (let q = 0; q < n; q++) {
+        const k = queue[q], i = k % nx, j = (k - i) / nx;
+        const d = Math.hypot(i - ci, j - cj);
+        if (d > rmax) rmax = d;
+        hs[q] = H[k];
+      }
+      const re = Math.sqrt(n / Math.PI);
+      if (rmax > re + Math.max(1, 0.05 * re) || rmax < re - 1.5) continue; // nicht kreisrund
+      hs.sort();
+      const bottom = hs[Math.min(n - 1, Math.floor(n * 0.95))]; // Grund auf vollem Durchmesser (bei Senkungen: Absatz)
+      let x = g.x(0) + ci * res, y = g.y(0) + cj * res, R = (re + 0.5) * res;
+      let exact = false, best = Infinity;
+      for (const c of cyl) {
+        const e = Math.abs(c.r - R);
+        if (Math.hypot(c.x - x, c.y - y) < Math.max(0.3, 3 * res) && e < Math.max(0.25, 3 * res) && e < best) { best = e; x = c.x; y = c.y; R = c.r; exact = true; }
+      }
+      if (!exact) {
+        const fit = fitWall(ctx, x, y, R, Math.max(2 * res, 0.15), bottom, z);
+        if (fit) { x = fit.x; y = fit.y; R = fit.r; exact = true; } else R = Math.round(R * 20) / 20;
+      }
+      const d = 2 * R;
+      if (d < 0.25) continue;
+      if (found.some((h) => Math.hypot(h.x - x, h.y - y) < Math.max(0.3, 2 * res) && Math.abs(h.d - d) < Math.max(0.15, 3 * res))) continue;
+      found.push({ x, y, d, top: z, bottom, through: bottom <= floorZ + 0.02, exact, atTop: z >= -top - 0.05 });
+    }
+  }
+  ctx.holes = found;
+  return found;
+}
+
+/* Ohne CAD-Flächen (STL): Kreis durch die Netzpunkte der Bohrungswand legen */
+function fitWall(ctx, x, y, R, band, zBot, zTop) {
+  const B = 2;
+  if (!ctx.vbins) {
+    const m = new Map(), t = ctx.PART.tri;
+    for (let k = 0; k < t.length; k += 3) {
+      const px = t[k] + ctx.ox, py = t[k + 1] + ctx.oy, key = Math.floor(px / B) * 100003 + Math.floor(py / B);
+      let a = m.get(key);
+      if (!a) m.set(key, (a = []));
+      a.push(px, py, t[k + 2] - ctx.top);
+    }
+    ctx.vbins = m;
+  }
+  const seen = new Set(), pts = [];
+  for (let bx = Math.floor((x - R - band) / B); bx <= Math.floor((x + R + band) / B); bx++) {
+    for (let by = Math.floor((y - R - band) / B); by <= Math.floor((y + R + band) / B); by++) {
+      const a = ctx.vbins.get(bx * 100003 + by);
+      if (!a) continue;
+      for (let k = 0; k < a.length; k += 3) {
+        const d = Math.hypot(a[k] - x, a[k + 1] - y);
+        if (Math.abs(d - R) > band || a[k + 2] > zTop + 0.01 || a[k + 2] < zBot - 0.01) continue;
+        const key = Math.round(a[k] * 1e4) + ',' + Math.round(a[k + 1] * 1e4);
+        if (seen.has(key)) continue;
+        seen.add(key); pts.push(a[k], a[k + 1]);
+      }
+    }
+  }
+  if (pts.length < 12) return null;
+  let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, sxz = 0, syz = 0, sz = 0, n = 0;
+  for (let k = 0; k < pts.length; k += 2) {
+    const px = pts[k], py = pts[k + 1], w = px * px + py * py;
+    sx += px; sy += py; sxx += px * px; syy += py * py; sxy += px * py; sxz += px * w; syz += py * w; sz += w; n++;
+  }
+  const sol = solve3([[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]], [-sxz, -syz, -sz]);
+  if (!sol) return null;
+  const cx = -sol[0] / 2, cy = -sol[1] / 2, r2 = cx * cx + cy * cy - sol[2];
+  if (!(r2 > 0)) return null;
+  const r = Math.sqrt(r2);
+  let dev = 0;
+  for (let k = 0; k < pts.length; k += 2) dev = Math.max(dev, Math.abs(Math.hypot(pts[k] - cx, pts[k + 1] - cy) - r));
+  if (dev > 0.01 + 0.003 * r || Math.abs(r - R) > band) return null;
+  return { x: cx, y: cy, r };
+}
+
+const dia = (d) => String(Math.round(d * 100) / 100).replace('.', ',');
+
+/* Bohren-Bearbeitung auf die passenden Bohrer aufteilen (je Bohrer eine Bearbeitung → eigene Datei) */
+function expandDrill(ctx, ops) {
+  const out = [];
+  for (const op of ops) {
+    if (op.type !== 'drill') { out.push(op); continue; }
+    const list = op.drills && op.drills.length ? op.drills : (op.tool ? [{ tool: op.tool, rpm: op.rpm, plunge: op.plunge }] : []);
+    if (!list.length) { ctx.warn.push('Bohren: Kein Bohrer in der Werkzeugbibliothek – unter Profile → Werkzeuge einen mit Typ „Bohrer“ anlegen.'); continue; }
+    const holes = findHoles(ctx);
+    if (ctx.res > 0.12) ctx.warn.push(`Bohren: Rasterauflösung ${dia(ctx.res)} mm – Bohrungen unter ca. ${dia(Math.ceil(ctx.res * 35) / 10)} mm werden ggf. nicht erkannt (feinere Auflösung wählen).`);
+    if (!holes.length) { ctx.info.push('Bohren: Keine runden Bohrungen im Teil gefunden.'); continue; }
+    const tol = Math.max(0.005, +op.tol || 0.1);
+    const groups = new Map(), missing = new Map();
+    for (const h of holes) {
+      let best = null, bd = Infinity, pilot = false;
+      for (const d of list) { const e = Math.abs(d.tool.diameter - h.d); if (e <= tol + 1e-9 && e < bd) { bd = e; best = d; } }
+      if (!best && op.pilot) {
+        for (const d of list) if (d.tool.diameter < h.d - tol && (!best || d.tool.diameter > best.tool.diameter)) best = d;
+        pilot = !!best;
+      }
+      if (!best) { const k = dia(h.d); missing.set(k, (missing.get(k) || 0) + 1); continue; }
+      if (!groups.has(best)) groups.set(best, []);
+      groups.get(best).push({ ...h, pilot });
+      h.tool = best.tool.name + (pilot ? ' (vorbohren)' : '');
+      if (!pilot) ctx.drilled.push(h);
+    }
+    ctx.skipDrilled = op.skipContour !== false;
+    const cnt = new Map();
+    for (const h of holes) { const k = dia(h.d); cnt.set(k, (cnt.get(k) || 0) + 1); }
+    ctx.info.push(`Bohren: ${holes.length} runde Bohrung${holes.length === 1 ? '' : 'en'} erkannt (${[...cnt].map(([k, n]) => `${n}× Ø${k}`).join(', ')}).`);
+    const sorted = [...groups.entries()].sort((a, b) => a[0].tool.diameter - b[0].tool.diameter);
+    for (const [d, hs] of sorted) {
+      out.push({ ...op, tool: d.tool, rpm: +d.rpm || +op.rpm, plunge: +d.plunge || +op.plunge, holes: hs, drills: undefined });
+      const p = hs.filter((h) => h.pilot).length;
+      ctx.info.push(`Bohren mit ${d.tool.name}: ${hs.length - p} Bohrung${hs.length - p === 1 ? '' : 'en'}${p ? `, ${p} vorgebohrt` : ''}.`);
+    }
+    if (missing.size) ctx.warn.push(`Bohren: Kein passender Bohrer (±${dia(tol)} mm) für ${[...missing].map(([k, n]) => `${n}× Ø${k} mm`).join(', ')} – diese Bohrungen entstehen nur, wenn Schruppen oder Kontur sie ausfräsen.`);
+  }
+  return out;
+}
+
+function opDrill(ctx, op, path, pr) {
+  const tp = toolProfile(op.tool);
+  const tipLen = tp.tipLen || 0;
+  const over = Math.max(0, +op.overcut || 0);
+  const stockTop = ctx.hasFace ? -ctx.top : 0;
+  const peck = Math.max(0, +op.peck || 0) * op.tool.diameter;
+  // kürzeste Reihenfolge (nächster Nachbar)
+  const rest = op.holes.slice(), order = [];
+  let px = 0, py = 0;
+  while (rest.length) {
+    let bi = 0, bd = Infinity;
+    rest.forEach((h, i) => { const d = Math.hypot(h.x - px, h.y - py); if (d < bd) { bd = d; bi = i; } });
+    const h = rest.splice(bi, 1)[0];
+    order.push(h); px = h.x; py = h.y;
+  }
+  let maxDepth = 0, blind = 0;
+  order.forEach((h, n) => {
+    if (n % 10 === 0) pr(n / order.length, `Bohren ${n + 1}/${order.length}`);
+    const zStart = ctx.hasRough && !h.atTop ? h.top : stockTop;
+    const zEnd = h.through ? h.bottom - tipLen - over : h.bottom;
+    if (!h.through) blind++;
+    if (zEnd >= zStart) return;
+    maxDepth = Math.max(maxDepth, zStart - zEnd);
+    const zClear = zStart + 1;
+    path.goTo(h.x, h.y, zClear, zClear, op.plunge);
+    if (peck <= 0.01) path.feed(h.x, h.y, zEnd, op.plunge);
+    else {
+      let cur = zStart;
+      while (cur > zEnd + 1e-6) {
+        const next = Math.max(zEnd, cur - peck);
+        if (cur < zStart - 1e-6) path.rapid(h.x, h.y, cur + 0.2);
+        path.feed(h.x, h.y, next, op.plunge);
+        if (next > zEnd + 1e-6) path.rapid(h.x, h.y, zClear); // Späne ausräumen
+        cur = next;
+      }
+    }
+    path.rapid(h.x, h.y, zClear);
+  });
+  if (op.tool.cut_length && maxDepth > op.tool.cut_length + 0.01)
+    ctx.warn.push(`Bohren (${op.tool.name}): Bohrtiefe ${dia(maxDepth)} mm ist größer als die Spirallänge (${dia(op.tool.cut_length)} mm).`);
+  if (blind) ctx.info.push(`Bohren (${op.tool.name}): ${blind} Sackloch/Senkung – Bohrerspitze fährt bis zum Grund, der volle Ø reicht ${dia(tipLen)} mm weniger tief.`);
+}
+
 /* ============================================================ G-Code */
 function fmt(v) {
   let s = (Math.round(v * 1000) / 1000).toFixed(3).replace(/\.?0+$/, '');
   if (s === '-0') s = '0';
   return s;
 }
+
+/* Klammern in Kommentaren sind für GRBL verboten (keine verschachtelten Kommentare) → [ ] */
+const cm = (t) => String(t ?? '').replace(/\(/g, '[').replace(/\)/g, ']').replace(/[\r\n]+/g, ' ');
 
 function buildGcode(ctx, results) {
   const P = ctx.P;
@@ -736,12 +1039,12 @@ function buildGcode(ctx, results) {
   groups.forEach((grp, gi) => {
     const L = [];
     const ver = P.version || '';
-    L.push(`(${P.generator || 'CNC-Dashboard-MK1'} ${ver} – ${P.partName || 'Teil'})`);
-    L.push(`(Datei ${gi + 1}/${groups.length} – Werkzeug: ${grp.tool.name}, D=${grp.tool.diameter} mm)`);
+    L.push(`(${cm(P.generator || 'CNC-Dashboard-MK1')} ${cm(ver)} – ${cm(P.partName || 'Teil')})`);
+    L.push(`(Datei ${gi + 1}/${groups.length} – Werkzeug: ${cm(grp.tool.name)}, D=${grp.tool.diameter} mm)`);
     const tl = grp.tool;
     L.push(`(Werkzeugdaten: typ=${tl.type} d=${fmt(+tl.diameter)} schneiden=${+tl.flutes || 2} schneide=${fmt(+tl.cut_length || 0)} winkel=${fmt(+tl.angle || 0)} spitze=${fmt(+tl.tip || 0)})`);
     L.push(`(Teillage: x=${fmt(ctx.ox - offX)} y=${fmt(ctx.oy - offY)} oben=${fmt(-ctx.top)} masse=${fmt(ctx.PART.w)}x${fmt(ctx.PART.d)}x${fmt(ctx.PART.h)}${P.orient ? ' lage=' + P.orient : ''})`);
-    L.push(`(Material: ${P.materialName || '-'})`);
+    L.push(`(Material: ${cm(P.materialName || '-')})`);
     L.push(`(Rohteil: ${ctx.sx} x ${ctx.sy} x ${ctx.sz} mm, Nullpunkt: Oberkante Rohteil, ${P.origin === 'center' ? 'Mitte' : 'vorne links'})`);
     L.push(`(Bearbeitungen: ${grp.items.map((r) => OPNAME[r.op.type]).join(', ')})`);
     if (gi > 0) L.push('(Werkzeug gewechselt? Vor dem Start Z-Nullpunkt neu antasten!)');
@@ -764,7 +1067,7 @@ function buildGcode(ctx, results) {
       const m = path.m;
       for (let k = 0; k < m.length; k += 5) {
         const t = m[k];
-        if (t === 2) { L.push(`(${m[k + 1]})`); continue; }
+        if (t === 2) { L.push(`(${cm(m[k + 1])})`); continue; }
         const x = m[k + 1], y = m[k + 2], z = m[k + 3], f = m[k + 4];
         const X = fmt(x - offX), Y = fmt(y - offY), Z = fmt(z);
         let axes = '';
@@ -792,7 +1095,7 @@ function buildGcode(ctx, results) {
     sec *= 1.15; // Beschleunigung/Planer
     totalSec += sec;
     const base = (P.partName || 'teil').replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9ÄÖÜäöüß_-]+/g, '_');
-    const opsName = grp.items.map((r) => r.op.type).join('-');
+    const opsName = grp.items.map((r) => (r.op.type === 'drill' ? 'drill-D' + fmt(+r.op.tool.diameter) : r.op.type)).join('-');
     files.push({
       name: groups.length > 1 ? `${base}_${gi + 1}_${opsName}.nc` : `${base}_${opsName}.nc`,
       tool: grp.tool.name, ops: grp.items.map((r) => OPNAME[r.op.type]),

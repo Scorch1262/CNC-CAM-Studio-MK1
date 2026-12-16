@@ -146,6 +146,26 @@ export class Viewer {
     this.set('paths', grp.children.length ? grp : null);
   }
 
+  /* erkannte Bohrungen: Kreis an der Oberkante (türkis = Bohrer zugeordnet, gelb = kein passender Bohrer) */
+  setHoles(holes) {
+    if (!holes || !holes.length) { this.set('holes', null); return; }
+    const ok = [], miss = [];
+    for (const h of holes) {
+      const arr = h.tool ? ok : miss, r = h.d / 2, n = 32, z = h.top + 0.02;
+      for (let k = 0; k < n; k++) {
+        const a = (k / n) * Math.PI * 2, b = ((k + 1) / n) * Math.PI * 2;
+        arr.push(h.x + r * Math.cos(a), h.y + r * Math.sin(a), z, h.x + r * Math.cos(b), h.y + r * Math.sin(b), z);
+      }
+      const c = Math.max(0.6, r * 0.6); // Mittelkreuz
+      arr.push(h.x - c, h.y, z, h.x + c, h.y, z, h.x, h.y - c, z, h.x, h.y + c, z);
+    }
+    const grp = new THREE.Group();
+    if (ok.length) grp.add(this.lines(new Float32Array(ok), 0x5eead4, 1));
+    if (miss.length) grp.add(this.lines(new Float32Array(miss), 0xffb000, 1));
+    grp.children.forEach((c) => { c.material.transparent = true; c.material.depthTest = false; c.renderOrder = 7; }); // nach dem (transparenten) Teil zeichnen
+    this.set('holes', grp);
+  }
+
   setPathRange(range) {
     const g = this.objs.paths;
     if (!g) return;

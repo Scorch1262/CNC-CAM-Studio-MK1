@@ -97,9 +97,10 @@ def save_settings(new):
 class ProfileStore:
     """Mitgelieferte (schreibgeschützte) plus eigene Profile."""
 
-    def __init__(self, kind, required, removable_builtin=False):
+    def __init__(self, kind, required, removable_builtin=False, optional=None):
         self.kind = kind
         self.required = required
+        self.optional = optional or {}  # Zusatzfelder (fehlen in Profilen älterer Versionen/des Dashboards)
         self.removable_builtin = removable_builtin  # mitgelieferte Profile dürfen „gelöscht“ (ausgeblendet) werden
         self.default_path = os.path.join(PKG, "defaults", f"{kind}.json")
         self.user_path = os.path.join(DATA, f"{kind}.json")
@@ -171,8 +172,22 @@ class ProfileStore:
         for key in ("note", "category", "type"):
             if key in item and key not in out:
                 out[key] = str(item[key])[:500]
+        for key, typ in self.optional.items():
+            if item.get(key) in (None, ""):
+                continue
+            try:
+                out[key] = typ(item[key])
+            except (TypeError, ValueError):
+                raise ValueError(f"Ungültiger Wert für {key}")
+            if out[key] < 0:
+                raise ValueError(f"Wert für {key} darf nicht negativ sein")
         if not str(out.get("name", "")).strip():
             raise ValueError("Name fehlt")
+        if self.kind == "tools":
+            if out.get("type") not in TOOL_TYPES:
+                raise ValueError("Unbekannter Werkzeugtyp: " + str(out.get("type")))
+            if out["diameter"] <= 0:
+                raise ValueError("Durchmesser muss größer 0 sein")
         return out
 
     def save(self, item, pid=None):
@@ -257,6 +272,10 @@ TOOL_FIELDS = {
     "name": str, "type": str, "diameter": float, "flutes": int, "cut_length": float,
     "angle": float, "tip": float,
 }
+# Werkzeugtypen: flat, ball, vbit, router (Kontur-/Raspelfräser), drill (Bohrer)
+TOOL_TYPES = ("flat", "ball", "vbit", "router", "drill")
+# Herstellerwerte (0 = aus dem Materialprofil berechnen)
+TOOL_OPTIONAL = {"rpm": float, "feed": float, "plunge": float}
 
 materials = ProfileStore("materials", MATERIAL_FIELDS)
-tools = ProfileStore("tools", TOOL_FIELDS, removable_builtin=True)
+tools = ProfileStore("tools", TOOL_FIELDS, removable_builtin=True, optional=TOOL_OPTIONAL)

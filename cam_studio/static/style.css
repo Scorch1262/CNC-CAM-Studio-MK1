@@ -95,6 +95,8 @@ select option { background: var(--panel); }
 .help { font-size: 11px; color: var(--muted); }
 .warnbox { border: 1px solid var(--amber-d); background: rgba(255,176,0,.06); color: #ffd98a; border-radius: 5px; padding: 8px 10px; font-size: 12px; }
 .warnbox ul { margin: 0; padding-left: 18px; }
+.infobox { border: 1px solid #1f5f5a; background: rgba(45,212,191,.06); color: #b8f1e8; border-radius: 5px; padding: 8px 10px; font-size: 12px; margin-top: 6px; }
+.infobox ul { margin: 0; padding-left: 18px; }
 .errbox { border: 1px solid #7a2526; background: rgba(255,77,79,.08); color: #ffc9c9; border-radius: 5px; padding: 8px 10px; font-size: 12px; }
 
 /* ---------- Steuerung ---------- */

@@ -3,9 +3,10 @@
  *  parseProgram()  G-Code (GRBL 1.1, wie ihn das CNC-Dashboard abarbeitet) → Bewegungsliste
  *                  mit Zeitachse, Kopfdaten (Rohteil, Werkzeug, Teillage) und GRBL-Prüfung
  *  SimStock        Rohteil als Höhenkarte (Z-Map). Jede Bewegung „überstreicht“ das
- *                  Werkzeugprofil (Schaft-, Kugel-, V-Fräser) und trägt Material ab.
+ *                  Werkzeugprofil (Schaft-, Kugel-, V-Fräser, Bohrer, Konturfräser) und trägt Material ab.
  *                  Dabei werden Kollisionen erkannt: Eilgang im Material, Spindel aus,
- *                  Schaft im Material, Fräsen unter das Rohteil, senkrechtes Eintauchen.
+ *                  Schaft im Material, Fräsen unter das Rohteil, senkrechtes Eintauchen,
+ *                  Bohrer fährt seitlich im Material.
  *
  * Koordinaten: Werkstückkoordinaten des G-Codes (mm), Z0 = Oberkante Rohteil.
  */
@@ -14,15 +15,23 @@
 export function toolProfile(tool) {
   const D = Math.max(0.01, +tool.diameter || 3.175);
   const r = D / 2;
-  const type = tool.type === 'ball' || tool.type === 'vbit' ? tool.type : 'flat';
-  if (type === 'ball') return { type, r, D, cut: +tool.cut_length || 0, prof: (d) => r - Math.sqrt(Math.max(0, r * r - d * d)) };
+  // kind = Werkzeugart für Anzeige/Prüfung; type = Schnittform (flat, ball, vbit, drill)
+  const kind = ['ball', 'vbit', 'drill', 'router'].includes(tool.type) ? tool.type : 'flat';
+  if (kind === 'drill') {
+    const half = Math.min(179, Math.max(60, +tool.angle || 118)) / 2 * Math.PI / 180;
+    const tan = Math.tan(half);
+    return { type: 'drill', kind, r, D, half, tipLen: r / tan, cut: +tool.cut_length || 0, prof: (d) => d / tan };
+  }
+  if (kind === 'router') return { type: 'flat', kind, r, D, cut: +tool.cut_length || 0, prof: () => 0 };
+  const type = kind;
+  if (type === 'ball') return { type, kind, r, D, cut: +tool.cut_length || 0, prof: (d) => r - Math.sqrt(Math.max(0, r * r - d * d)) };
   if (type === 'vbit') {
     const half = Math.max(1, +tool.angle || 60) / 2 * Math.PI / 180;
     const tip = Math.max(0, +tool.tip || 0) / 2;
     const tan = Math.tan(half);
-    return { type, r, D, tip, half, cut: +tool.cut_length || 0, prof: (d) => (d <= tip ? 0 : (d - tip) / tan) };
+    return { type, kind, r, D, tip, half, cut: +tool.cut_length || 0, prof: (d) => (d <= tip ? 0 : (d - tip) / tan) };
   }
-  return { type, r, D, cut: +tool.cut_length || 0, prof: () => 0 };
+  return { type, kind, r, D, cut: +tool.cut_length || 0, prof: () => 0 };
 }
 
 /* ============================================================ Kopfdaten */
@@ -37,10 +46,10 @@ export function parseHeader(text) {
     h.tool = { type: kv.typ || 'flat', diameter: +kv.d || 3.175, flutes: +kv.schneiden || 2, cut_length: +kv.schneide || 0,
       angle: +kv.winkel || 0, tip: +kv.spitze || 0 };
   } else {
-    m = head.match(/Werkzeug:\s*([^,)]+),\s*D=([\d.]+)/i);
+    m = head.match(/Werkzeug:\s*([^)]+?),\s*D=([\d.]+)/i);
     if (m) h.toolHint = { name: m[1].trim(), diameter: +m[2] };
   }
-  m = head.match(/Werkzeug:\s*([^,)]+)/i);
+  m = head.match(/Werkzeug:\s*([^)]+?),\s*D=[\d.]+\s*mm\)/i) || head.match(/Werkzeug:\s*([^,)]+)/i);
   if (m) h.toolName = m[1].trim();
   m = head.match(/\(Teillage:\s*x=(-?[\d.]+)\s+y=(-?[\d.]+)\s+oben=(-?[\d.]+)\s+masse=([\d.]+)x([\d.]+)x([\d.]+)(?:\s+lage=(\S+))?\)/i);
   if (m) h.part = { x: +m[1], y: +m[2], top: +m[3], w: +m[4], d: +m[5], h: +m[6], orient: m[7] || null };
@@ -384,6 +393,8 @@ export class SimStock {
       if (flags & F_RAPID && maxDepth > 0.01) this._issue('rapid', 'err', 'Eilgang (G0) fährt ins Material', line, k);
       if (!(flags & F_SPINDLE) && maxDepth > 0.01) this._issue('spindle', 'err', 'Fräsen bei stehender Spindel (M3 fehlt)', line, k);
       if (T.cut > 0 && maxShaft > T.cut + 0.05) this._issue('shaft', 'err', `Schaft im Material: Schnitttiefe größer als die Schneidenlänge (${T.cut} mm)`, line, k);
+      if (T.kind === 'drill' && L2 > 0.0025 && maxDepth > 0.05 && !(flags & F_RAPID))
+        this._issue('drillside', 'err', 'Bohrer fährt seitlich im Material – Bohrer nur senkrecht einsetzen (Bruchgefahr)', line, k);
       if (type === 'flat' && L2 < 1e-12 && dz < 0 && maxDepth > 0.3 && !(flags & F_RAPID))
         this._issue('plunge', 'info', 'Senkrechtes Eintauchen mit Schaftfräser – Rampe schont den Fräser', line, k);
     }

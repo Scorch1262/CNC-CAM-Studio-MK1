@@ -1,6 +1,6 @@
 // CAM-Reiter: STEP laden, ausrichten, Rohteil, Material, Bearbeitungen, Berechnung, G-Code speichern
 // (Grundlage: CNC-Dashboard-MK1, erweitert um Speichern, Senden ans Dashboard, Projekte und Simulation)
-import { $, $$, api, calc, dialog, esc, fmtTime, run, toast } from './api.js';
+import { $, $$, api, calc, dialog, esc, fmtTime, MILL_TYPES, run, toast } from './api.js';
 import { store } from './profiles.js';
 import { Viewer } from './viewer.js';
 
@@ -12,6 +12,10 @@ const OPS = [
     help: 'Räumt das Material Ebene für Ebene aus und lässt das Aufmaß stehen.' },
   { type: 'finish', name: 'Schlichten', tool: 'ball', fields: ['feed', 'plunge', 'rpm', 'stepover', 'allowance', 'direction'],
     help: 'Fährt die Oberfläche zeilenweise ab (3D). Kugelfräser für Rundungen, Schaftfräser für ebene Flächen.' },
+  { type: 'drill', name: 'Bohren', tool: 'drill', fields: ['rpm', 'plunge', 'peck', 'overcut', 'tol'],
+    labels: { plunge: 'Bohrvorschub (mm/min)', overcut: 'Durchbohren (mm)' },
+    checks: [['pilot', 'Größere Bohrungen mittig vorbohren', false], ['skipContour', 'Gebohrte Löcher beim Konturschnitt auslassen', true]],
+    help: 'Erkennt runde Bohrungen im Teil und bohrt sie mit passenden Bohrern (Ø ± Toleranz), mit Spanbruch. „Automatisch“ nimmt alle Bohrer der Bibliothek – je Bohrer eine Datei.' },
   { type: 'contour', name: 'Kontur ausschneiden', tool: 'flat', fields: ['feed', 'plunge', 'rpm', 'doc', 'overcut', 'tabs_count', 'tabs_width', 'tabs_height'],
     checks: [['conventional', 'Gegenlauf statt Gleichlauf', false]],
     help: 'Schneidet das Teil inkl. Durchbrüchen aus. Haltestege halten es im Rohteil fest. Opferplatte unterlegen!' },
@@ -20,7 +24,12 @@ const LABEL = {
   feed: 'Vorschub (mm/min)', plunge: 'Eintauchen (mm/min)', rpm: 'Drehzahl (U/min)', doc: 'Zustellung (mm)',
   stepover: 'Bahnabstand (mm)', allowance: 'Aufmaß (mm)', maxDepth: 'Max. Tiefe (0 = alles)', overcut: 'Durchstich (mm)',
   tabs_count: 'Haltestege', tabs_width: 'Stegbreite (mm)', tabs_height: 'Steghöhe (mm)', direction: 'Richtung',
+  peck: 'Spanbruch (× Ø, 0 = ohne)', tol: 'Ø-Toleranz (mm)',
 };
+const AUTO = '__auto';
+const label = (o, f) => (o.labels && o.labels[f]) || LABEL[f];
+const drills = () => store.tools.filter((t) => t.type === 'drill').sort((a, b) => a.diameter - b.diameter);
+const toolsFor = (o) => (o.type === 'drill' ? drills() : store.tools.filter((t) => MILL_TYPES.includes(t.type) || !t.type));
 
 const S = { file: null, bytes: null, part: null, positions: null, up: '+Z', rot: 0, result: null, busy: false, ops: {}, stale: false, partVisible: true };
 let worker, viewer, ctx, seq = 0;
@@ -123,8 +132,9 @@ function buildOps() {
         <div class="help">${o.help}</div>
         <label class="f">Werkzeug<select data-tool="${o.type}"></select></label>
         <div class="grid2">${o.fields.map((f) => f === 'direction'
-          ? `<label class="f">${LABEL[f]}<select data-f="${f}"><option value="x">entlang X</option><option value="y">entlang Y</option><option value="xy">X und Y (kreuz)</option></select></label>`
-          : `<label class="f">${LABEL[f]}<input type="number" data-f="${f}" step="any" min="0"></label>`).join('')}</div>
+          ? `<label class="f">${label(o, f)}<select data-f="${f}"><option value="x">entlang X</option><option value="y">entlang Y</option><option value="xy">X und Y (kreuz)</option></select></label>`
+          : `<label class="f">${label(o, f)}<input type="number" data-f="${f}" step="any" min="0"></label>`).join('')}</div>
+        ${o.type === 'drill' ? '<div class="help" data-dauto></div>' : ''}
         ${(o.checks || []).map(([k, l, d]) => `<label class="chk"><input type="checkbox" data-c="${k}" ${d ? 'checked' : ''}>${l}</label>`).join('')}
         <div class="row"><button class="btn sm" data-reset="${o.type}">Werte aus Materialprofil</button></div>
       </div>
@@ -132,7 +142,7 @@ function buildOps() {
   for (const o of OPS) {
     const el = $(`[data-op="${o.type}"]`);
     const en = el.querySelector('[data-en]');
-    en.checked = o.type !== 'face';
+    en.checked = o.type !== 'face';   // Bohren ist aktiv: Bohrungen werden immer mit berücksichtigt
     el.classList.toggle('on', en.checked);
     en.addEventListener('change', () => { el.classList.toggle('on', en.checked); markStale(); });
     el.querySelector('.op-h').addEventListener('click', (e) => { if (e.target !== en) { en.checked = !en.checked; en.dispatchEvent(new Event('change')); } });
@@ -146,11 +156,19 @@ function refreshToolSelects() {
   for (const o of OPS) {
     const sel = $(`[data-tool="${o.type}"]`);
     const cur = sel.value;
-    sel.innerHTML = store.tools.length ? store.tools.map((t) => `<option value="${t.id}">${esc(t.name)}${t.builtin ? '' : ' ★'}</option>`).join('')
-      : '<option value="">– kein Werkzeug: unter Profile anlegen –</option>';
-    if (store.tools.some((t) => t.id === cur)) sel.value = cur;
+    const list = toolsFor(o);
+    const opts = list.map((t) => `<option value="${t.id}">${esc(t.name)}${t.builtin ? '' : ' ★'}</option>`).join('');
+    if (o.type === 'drill') {
+      sel.innerHTML = list.length ? `<option value="${AUTO}">Automatisch – passende Bohrer aus der Bibliothek (${list.length})</option>${opts}`
+        : `<option value="${AUTO}">– kein Bohrer: unter Profile anlegen (Typ „Bohrer“) –</option>`;
+      sel.value = cur && (cur === AUTO || list.some((t) => t.id === cur)) ? cur : AUTO;
+      applyDefaults(o.type);
+      continue;
+    }
+    sel.innerHTML = list.length ? opts : '<option value="">– kein Werkzeug: unter Profile anlegen –</option>';
+    if (list.some((t) => t.id === cur)) sel.value = cur;
     else {
-      const pref = store.tools.find((t) => t.type === o.tool && Math.abs(t.diameter - 3.175) < 0.01) || store.tools.find((t) => t.type === o.tool) || store.tools[0];
+      const pref = list.find((t) => t.type === o.tool && Math.abs(t.diameter - 3.175) < 0.01) || list.find((t) => t.type === o.tool) || list[0];
       if (pref) sel.value = pref.id;
     }
     applyDefaults(o.type);
@@ -159,9 +177,11 @@ function refreshToolSelects() {
 
 function applyDefaults(type) {
   const el = $(`[data-op="${type}"]`);
-  const tool = toolById(el.querySelector('[data-tool]').value);
+  const tsel = el.querySelector('[data-tool]').value;
   const m = mat();
-  el.querySelector('[data-tbadge]').textContent = tool ? `Ø${tool.diameter}` : '';
+  if (type === 'drill') return drillDefaults(el, tsel, m);
+  const tool = toolById(tsel);
+  el.querySelector('[data-tbadge]').textContent = tool ? `Ø${tool.diameter}${tool.type === 'router' ? ' Kontur' : ''}` : '';
   const v = calc(m, tool, store.settings);
   if (!v || !tool) return;
   const D = tool.diameter;
@@ -176,12 +196,40 @@ function applyDefaults(type) {
   for (const [k, x] of Object.entries(set)) { const i = el.querySelector(`[data-f="${k}"]`); if (i) i.value = x; }
 }
 
+function drillDefaults(el, tsel, m) {
+  const list = drills();
+  const auto = tsel === AUTO;
+  const tool = auto ? list[0] : toolById(tsel);
+  el.querySelector('[data-tbadge]').textContent = auto ? (list.length ? `${drillSet(m).length} Ø` : 'kein Bohrer') : tool ? `Ø${tool.diameter}` : '';
+  const v = calc(m, tool, store.settings) || {};
+  const set = { rpm: v.rpm, plunge: v.plunge, peck: v.peck ?? 3, overcut: 0.3, tol: 0.1 };
+  for (const [k, x] of Object.entries(set)) { const i = el.querySelector(`[data-f="${k}"]`); if (i && x !== undefined) i.value = x; }
+  for (const k of ['rpm', 'plunge']) el.querySelector(`[data-f="${k}"]`).disabled = auto;
+  el.querySelector('[data-dauto]').textContent = auto
+    ? (list.length ? `Drehzahl und Bohrvorschub werden je Bohrer aus Material und Werkzeug berechnet: ${drillSet(m).map((d) => 'Ø' + String(d.tool.diameter).replace('.', ',')).join(' · ')} mm.` : 'Keine Bohrer in der Bibliothek – Bohrungen werden dann nicht gebohrt.')
+    : (v.reduced ? `Herstellerdrehzahl ${tool.rpm} U/min wird nicht erreicht – Vorschub auf ${v.rpm} U/min umgerechnet.` : '');
+}
+
+/* je Durchmesser ein Bohrer: eigene Werkzeuge zuerst, bei Platinen VHM-Platinenbohrer (130°), sonst HSS (118°) */
+function drillSet(m) {
+  const pcb = /platine/i.test((m && m.category) || '');
+  const by = new Map();
+  for (const t of drills()) {
+    const k = Math.round(t.diameter * 1000);
+    const score = (x) => (x.builtin ? 0 : 4) + ((pcb ? x.angle >= 125 : x.angle < 125) ? 2 : 0);
+    if (!by.has(k) || score(t) > score(by.get(k))) by.set(k, t);
+  }
+  return [...by.values()].map((t) => { const v = calc(m, t, store.settings) || {}; return { tool: t, rpm: v.rpm, plunge: v.plunge }; });
+}
+
 function opParams() {
   return OPS.map((o) => {
     const el = $(`[data-op="${o.type}"]`);
-    const p = { type: o.type, enabled: el.querySelector('[data-en]').checked, tool: toolById(el.querySelector('[data-tool]').value) };
+    const tsel = el.querySelector('[data-tool]').value;
+    const p = { type: o.type, enabled: el.querySelector('[data-en]').checked, tool: toolById(tsel) };
     el.querySelectorAll('[data-f]').forEach((i) => { p[i.dataset.f] = i.tagName === 'SELECT' ? i.value : parseFloat(i.value); });
     el.querySelectorAll('[data-c]').forEach((i) => { p[i.dataset.c] = i.checked; });
+    if (o.type === 'drill' && tsel === AUTO) { p.auto = true; p.tool = null; p.drills = drillSet(mat()); }
     if (o.type === 'contour') p.tabs = { count: p.tabs_count, width: p.tabs_width, height: p.tabs_height };
     return p;
   });
@@ -278,6 +326,7 @@ function clearResult() {
   S.result = null; S.stale = false;
   $('#cam-files').innerHTML = ''; $('#cam-warn').innerHTML = ''; $('#cam-stats').textContent = ''; $('#cam-pathsel').innerHTML = '';
   viewer.setPaths(null, null);
+  viewer.setHoles([]);
 }
 
 async function compute() {
@@ -286,6 +335,12 @@ async function compute() {
   if (!(st.x > 0 && st.y > 0 && st.z > 0)) return toast('Bitte gültige Rohteilmaße eingeben', 'err');
   const ops = opParams();
   for (const o of ops.filter((x) => x.enabled)) {
+    if (o.type === 'drill') {
+      if (!o.auto && !(o.rpm > 0 && o.plunge > 0)) return toast('Bohren: Drehzahl und Bohrvorschub fehlen', 'err');
+      if (!(o.tol > 0)) return toast('Bohren: Ø-Toleranz muss größer 0 sein', 'err');
+      continue;
+    }
+    if (o.tool && o.tool.type === 'drill') return toast(`${OPS.find((x) => x.type === o.type).name}: Ein Bohrer kann nicht fräsen – bitte einen Fräser wählen`, 'err');
     if (!o.tool) return toast(`${OPS.find((x) => x.type === o.type).name}: kein Werkzeug gewählt – unter Profile → Werkzeuge eines anlegen`, 'err');
     for (const k of ['feed', 'plunge', 'rpm', 'stepover']) if (k in o && !(o[k] > 0)) return toast(`${OPS.find((x) => x.type === o.type).name}: ${LABEL[k]} fehlt`, 'err');
     if ('doc' in o && !(o.doc > 0)) return toast('Zustellung muss größer 0 sein', 'err');
@@ -324,7 +379,9 @@ function showResult() {
   $('#cam-pathsel').innerHTML = r.files.length > 1 ? `<button class="chip on" data-ps="-1">Alle Wege</button>` +
     r.files.map((f, i) => `<button class="chip" data-ps="${i}">${i + 1}: ${esc(f.ops.join(' + '))}</button>`).join('') : '';
   $('#cam-stats').textContent = `${r.files.length} Datei(en) · ≈ ${fmtTime(r.seconds)} · Raster ${r.res} mm · ${r.ms} ms`;
-  $('#cam-warn').innerHTML = r.warnings.length ? `<div class="warnbox"><ul>${r.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : '';
+  $('#cam-warn').innerHTML = (r.warnings.length ? `<div class="warnbox"><ul>${r.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : '') +
+    ((r.info || []).length ? `<div class="infobox"><ul>${r.info.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : '');
+  viewer.setHoles(r.holes || []);
   const many = r.files.length > 1;
   $('#cam-files').innerHTML = (many ? `<div class="help">Mehrere Werkzeuge → je Werkzeug eine Datei. Nach jedem Werkzeugwechsel am Dashboard Z neu antasten.</div>` : '') +
     `<div class="row" style="margin:2px 0 8px"><button class="btn primary grow" data-fa="sim-all">▶ ${many ? 'ALLE SIMULIEREN' : 'SIMULIEREN'}</button></div>` +
@@ -408,7 +465,8 @@ async function saveProject() {
     origin: $('#cam-origin').value, res: val('#cam-res') || 0, material: $('#cam-mat').value,
     ops: opParams().map((o) => {
       const { tool, tabs, ...rest } = o;
-      return { ...rest, tool: tool ? tool.id : null };
+      const { drills: _d, auto, ...keep } = rest;
+      return { ...keep, tool: o.type === 'drill' && auto ? AUTO : tool ? tool.id : null };
     }),
   };
   const name = S.file.name.replace(/\.[^.]+$/, '') + '.camstudio';
@@ -436,7 +494,8 @@ async function openProject(file) {
     const en = el.querySelector('[data-en]');
     en.checked = !!o.enabled; el.classList.toggle('on', en.checked);
     const sel = el.querySelector('[data-tool]');
-    if (o.tool && store.tools.some((t) => t.id === o.tool)) sel.value = o.tool;
+    if (o.tool && (o.tool === AUTO ? o.type === 'drill' : store.tools.some((t) => t.id === o.tool))) sel.value = o.tool;
+    else if (o.type === 'drill') sel.value = AUTO;
     else if (o.enabled) toast(`Werkzeug für ${OPS.find((x) => x.type === o.type).name} fehlt – bitte prüfen`, 'warn');
     applyDefaults(o.type);
     for (const [k, v] of Object.entries(o)) {

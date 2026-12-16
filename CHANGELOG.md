@@ -1,5 +1,17 @@
 # Änderungen
 
+## v1.2.0 – 2026-12-16
+- Neue Werkzeugtypen **Bohrer** (Spitzenwinkel, Spirallänge) und **Kontur-/Raspelfräser** (z. B. LPKF Contour Router)
+- Mitgeliefert: Konturfräser Ø1,0/Ø2,0 mm (Bauart LPKF Contour Router) und Ø3,0 mm, Platinenbohrer VHM 130° Ø0,6–3,0 mm, HSS-Bohrer 118° Ø2–5 mm
+- Werkzeuge mit Herstellerwerten (Drehzahl, Vorschub, Eintauch-/Bohrvorschub); Umrechnung auf die Höchstdrehzahl der Maschine
+- Neue Bearbeitung **Bohren**: runde Bohrungen erkennen (STEP exakt, STL über die Bohrungswand), passende Bohrer automatisch zuordnen, je Bohrer eine Datei, Spanbruch, Durchbohren, Sacklöcher/Senkungen, optional Vorbohren
+- Kontur: gebohrte Löcher werden nicht noch einmal ausgefräst; Bohrer in Fräsbearbeitungen gesperrt
+- Vorschau: erkannte Bohrungen als Kreise; Hinweise zur Berechnung im CAM-Reiter
+- Simulation: Bohrer mit Kegelspitze, Konturfräser; Prüfung „Bohrer fährt seitlich im Material“
+- Behoben: Werkzeugnamen mit Klammern erzeugten G-Code-Kommentare, die GRBL nicht lesen kann (jetzt [ ])
+- Behoben: Werkzeugname mit Komma wurde beim Einlesen des G-Code-Kopfs abgeschnitten
+- Test `tests/drill_test.mjs` (auch in GitHub Actions)
+
 ## v1.1.0 – 2026-12-12
 - Werkzeugbibliothek: Mitgelieferte Werkzeuge lassen sich einzeln oder alle auf einmal löschen („Mitgelieferte löschen“), um nur mit eigenen Werkzeugen zu arbeiten
 - Gelöschte mitgelieferte Werkzeuge werden nur ausgeblendet (Datei `tools_ausgeblendet.json` im Datenordner) und lassen sich einzeln oder alle wiederherstellen

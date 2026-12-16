@@ -25,8 +25,17 @@ const MAT_FIELDS = [
 const TOOL_FIELDS = [
   ['name', 'Name', 'text'], ['type', 'Typ', 'select'], ['diameter', 'Durchmesser (mm)', 'number', 0.001],
   ['flutes', 'Anzahl Schneiden', 'number', 1], ['cut_length', 'Schneidenlänge (mm)', 'number', 0.5],
-  ['angle', 'Spitzenwinkel (° – nur V-Fräser)', 'number', 1], ['tip', 'Spitzen-Ø (mm – nur V-Fräser)', 'number', 0.01],
+  ['angle', 'Spitzenwinkel (° – V-Fräser, Bohrer)', 'number', 1], ['tip', 'Spitzen-Ø (mm – nur V-Fräser)', 'number', 0.01],
+  ['rpm', 'Herstellerdrehzahl (U/min, 0 = Material)', 'number', 100], ['feed', 'Vorschub bei dieser Drehzahl (mm/min, 0 = Material)', 'number', 10],
+  ['plunge', 'Eintauch-/Bohrvorschub (mm/min, 0 = Material)', 'number', 1],
 ];
+const TOOL_HELP = {
+  flat: 'Schaftfräser: flache Stirn, für Planfräsen, Schruppen, Schlichten und Kontur.',
+  ball: 'Kugelfräser: runde Spitze, für 3D-Schlichten.',
+  vbit: 'V-Fräser/Stichel: Gravieren; Spitzenwinkel und Spitzen-Ø angeben.',
+  router: 'Kontur-/Raspelfräser (z. B. LPKF Contour Router): Kreuz- bzw. Raspelverzahnung, wird wie ein Schaftfräser gerechnet – für Kontur ausschneiden, Durchbrüche und Taschen. Die Anzahl der Schneiden ist hier ohne Bedeutung.',
+  drill: 'Bohrer: nur für die Bearbeitung „Bohren“ (senkrecht). Spitzenwinkel meist 118° (HSS) oder 130° (Platinenbohrer), Schneidenlänge = Spirallänge.',
+};
 
 export function initProfiles() {
   $$('[data-ptab]').forEach((b) => b.addEventListener('click', () => {
@@ -121,11 +130,11 @@ function render() {
         <div class="t">${esc(t.name)} ${t.builtin ? '<span class="badge">mitgeliefert</span>' : '<span class="badge teal">eigenes</span>'}</div>
         <div class="vals">
           <div><b>${t.diameter}</b><span>Ø mm</span></div>
-          <div><b>${t.flutes}</b><span>Schneiden</span></div>
+          <div><b>${t.type === 'router' ? 'Raspel' : t.flutes}</b><span>${t.type === 'router' ? 'Verzahnung' : 'Schneiden'}</span></div>
           <div><b>${t.cut_length}</b><span>Länge</span></div>
-          <div><b>${t.type === 'vbit' ? t.angle + '°' : '–'}</b><span>Winkel</span></div>
+          <div><b>${t.type === 'vbit' || t.type === 'drill' ? t.angle + '°' : '–'}</b><span>Winkel</span></div>
         </div>
-        <div class="hint">${TOOL_TYPES[t.type] || t.type}</div>
+        <div class="hint">${TOOL_TYPES[t.type] || t.type}${+t.rpm > 0 ? ` · Hersteller: ${(+t.rpm).toLocaleString('de-DE')} U/min${+t.feed > 0 ? ', ' + t.feed + ' mm/min' : ''}` : ''}</div>
         <div class="acts">${actions('tools', t)}</div></div>`);
     }
     out.push('</div>');
@@ -157,24 +166,37 @@ async function edit(item, kind = ptab, isCopy = false) {
   const base = item || (kind === 'materials'
     ? { name: '', category: 'Eigene', rpm: 10000, chipload: 0.03, feed_max: 900, doc_factor: 0.5, doc_max: 1.5, stepover: 0.4,
       finish_stepover: 0.1, plunge_factor: 0.25, allowance: 0.2, feed_engrave: 300, doc_engrave: 0.3, note: '' }
-    : { name: '', type: 'flat', diameter: 3.175, flutes: 2, cut_length: 12, angle: 0, tip: 0 });
+    : { name: '', type: 'flat', diameter: 3.175, flutes: 2, cut_length: 12, angle: 0, tip: 0, rpm: 0, feed: 0, plunge: 0 });
   const cats = [...new Set(store.materials.map((m) => m.category))];
   const html = `<div class="grid2">${fields.map(([k, l, t, step]) => {
-    const v = base[k] ?? '';
+    const v = base[k] ?? (t === 'number' ? 0 : '');
     if (t === 'textarea') return `<label class="f" style="grid-column:1/-1">${l}<textarea data-k="${k}">${esc(v)}</textarea></label>`;
     if (t === 'select') return `<label class="f">${l}<select data-k="${k}">${Object.entries(TOOL_TYPES).map(([a, b]) => `<option value="${a}" ${a === v ? 'selected' : ''}>${b}</option>`).join('')}</select></label>`;
     const list = k === 'category' ? ' list="cat-list"' : '';
     return `<label class="f" ${k === 'name' ? 'style="grid-column:1/-1"' : ''}>${l}<input type="${t}" data-k="${k}" value="${esc(v)}" ${step ? `step="${step}"` : ''}${list}></label>`;
   }).join('')}</div><datalist id="cat-list">${cats.map((c) => `<option value="${esc(c)}">`).join('')}</datalist>
-  ${kind === 'materials' ? '<div class="help">Vorschub = Drehzahl × Schneiden × Zahnvorschub (skaliert mit dem Fräser-Ø), begrenzt durch max. Vorschub und Maschine.</div>' : ''}`;
+  ${kind === 'materials' ? '<div class="help">Vorschub = Drehzahl × Schneiden × Zahnvorschub (skaliert mit dem Fräser-Ø), begrenzt durch max. Vorschub und Maschine.</div>'
+    : `<div class="help" id="tool-help">${TOOL_HELP[base.type] || ''}</div><div class="help">Herstellerwerte (z. B. für Hochfrequenzspindeln) werden auf die Maximaldrehzahl der Maschine umgerechnet – gleicher Vorschub je Umdrehung.</div>`}`;
   const title = (item && item.id && !isCopy ? 'Profil bearbeiten' : 'Neues Profil') + (kind === 'materials' ? ' – Material' : ' – Werkzeug');
+  const onOpen = (body) => {
+    const sel = body.querySelector('[data-k="type"]');
+    if (!sel) return;
+    const upd = () => {
+      $('#tool-help').textContent = TOOL_HELP[sel.value] || '';
+      const ang = body.querySelector('[data-k="angle"]');
+      if (sel.value === 'drill' && !(+ang.value > 0)) ang.value = 118;
+      if (sel.value === 'router' && !String(body.querySelector('[data-k="name"]').value).trim()) body.querySelector('[data-k="name"]').value = 'Konturfräser ';
+    };
+    sel.addEventListener('change', upd);
+  };
   const data = await dialog(title, html, [{ label: 'Speichern', cls: 'primary', value: () => {
     const o = {};
     for (const el of $$('#modal-body [data-k]')) o[el.dataset.k] = el.type === 'number' ? parseFloat(el.value) : el.value;
     if (!String(o.name || '').trim()) { toast('Bitte einen Namen eingeben', 'err'); return undefined; }
     for (const [k, , t] of fields) if (t === 'number' && !Number.isFinite(o[k])) { toast('Ungültiger Wert: ' + k, 'err'); return undefined; }
+    if (o.type === 'drill' && !(o.angle >= 60 && o.angle <= 180)) { toast('Bohrer: Spitzenwinkel zwischen 60° und 180° angeben (meist 118°)', 'err'); return undefined; }
     return o;
-  } }]);
+  } }], onOpen);
   if (!data) return;
   const editing = item && item.id && !item.builtin && !isCopy;
   const r = await run(() => api(editing ? `/api/${kind}/${item.id}` : `/api/${kind}`, { method: editing ? 'PUT' : 'POST', body: data }), 'Profil gespeichert');

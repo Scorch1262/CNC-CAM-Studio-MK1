@@ -64,17 +64,27 @@ export function dialog(title, bodyHtml, buttons = [{ label: 'OK', cls: 'primary'
 
 export const confirmBox = (title, html, label = 'OK', cls = 'primary') => dialog(title, html, [{ label, cls, value: true }]);
 
-/* Schnittwerte aus Materialprofil + Werkzeug + Maschine berechnen */
+/* Schnittwerte aus Materialprofil + Werkzeug + Maschine berechnen.
+ * Werkzeuge können Herstellerwerte (rpm, feed, plunge) mitbringen – z. B. Konturfräser/Bohrer für
+ * Hochfrequenzspindeln. Die Vorschübe werden dann auf die mögliche Drehzahl der Maschine umgerechnet
+ * (gleicher Vorschub je Umdrehung). */
 export function calc(mat, tool, s) {
   if (!mat || !tool) return null;
   const D = +tool.diameter || 3.175, z = Math.max(1, +tool.flutes || 1);
-  const rpm = Math.min(+mat.rpm, +s.max_rpm || 10000);
+  const maxRpm = +s.max_rpm || 10000;
+  const tRpm = +tool.rpm || 0;
+  const rpm = Math.min(tRpm > 0 ? tRpm : +mat.rpm, maxRpm);
+  const k = tRpm > 0 ? rpm / tRpm : 1;
   const scale = Math.min(2, Math.max(0.3, D / 3.175));
-  let feed = rpm * z * mat.chipload * scale;
+  const teeth = tool.type === 'router' ? 2 : z; // Raspel-/Kreuzverzahnung: wie ein 2-Schneider rechnen
+  let feed = rpm * teeth * mat.chipload * scale;
   let doc = Math.min(mat.doc_max, mat.doc_factor * D);
   if (tool.type === 'vbit') { feed = mat.feed_engrave; doc = mat.doc_engrave; }
+  if (+tool.feed > 0) feed = +tool.feed * k;
   feed = Math.min(feed, mat.feed_max, +s.max_feed_xy || 1000);
-  const plunge = Math.min(+s.max_feed_z || 500, feed * mat.plunge_factor);
+  let plunge = +tool.plunge > 0 ? +tool.plunge * k : feed * mat.plunge_factor;
+  if (tool.type === 'drill' && !(+tool.plunge > 0)) plunge = rpm * 2 * mat.chipload * scale * 0.5; // Bohrvorschub
+  plunge = Math.min(+s.max_feed_z || 500, plunge, tool.type === 'drill' ? mat.feed_max * 0.5 : Infinity);
   const r10 = (v) => Math.max(10, Math.round(v / 10) * 10);
   const r2 = (v) => Math.round(v * 100) / 100;
   return {
@@ -83,9 +93,12 @@ export function calc(mat, tool, s) {
     plunge: r10(plunge),
     doc: r2(Math.max(0.02, doc)),
     stepover: r2(mat.stepover * D),
-    finish: r2(tool.type === 'flat' ? 0.3 * D : Math.max(0.05, mat.finish_stepover * D)),
+    finish: r2(tool.type === 'flat' || tool.type === 'router' ? 0.3 * D : Math.max(0.05, mat.finish_stepover * D)),
     allowance: +mat.allowance,
+    peck: /metall/i.test(mat.category || '') ? 1 : 3,   // Spanbruch-Zustellung beim Bohren (× Bohrer-Ø)
+    reduced: tRpm > maxRpm,                               // Herstellerdrehzahl wird nicht erreicht
   };
 }
 
-export const TOOL_TYPES = { flat: 'Schaftfräser', ball: 'Kugelfräser', vbit: 'V-Fräser / Stichel' };
+export const TOOL_TYPES = { flat: 'Schaftfräser', ball: 'Kugelfräser', vbit: 'V-Fräser / Stichel', router: 'Kontur-/Raspelfräser', drill: 'Bohrer (Spiralbohrer)' };
+export const MILL_TYPES = ['flat', 'ball', 'vbit', 'router'];

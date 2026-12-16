@@ -124,7 +124,7 @@ function makeFile(name, text, fromCam, meta) {
   let tool = header.tool ? 'hdr' : null;
   if (!tool) {
     const d = header.toolHint ? header.toolHint.diameter : 3.175;
-    const t = store.tools.find((x) => x.name === header.toolName) || store.tools.find((x) => Math.abs(x.diameter - d) < 0.01 && x.type === 'flat') || store.tools[0];
+    const t = store.tools.find((x) => x.name.replace(/\(/g, '[').replace(/\)/g, ']') === header.toolName || x.name === header.toolName) || store.tools.find((x) => Math.abs(x.diameter - d) < 0.01 && x.type === 'flat') || store.tools[0];
     tool = t ? t.id : null;
   }
   return { name, text, tool, header, fromCam, meta };
@@ -162,7 +162,7 @@ function renderFiles() {
   const cur = S.P && S.k < S.P.n ? S.P.moves[S.k * STRIDE + 10] : -1;
   el.innerHTML = S.files.map((f, i) => {
     const ht = f.header.tool;
-    const opts = (ht ? `<option value="hdr">aus G-Code: ${ht.type === 'ball' ? 'Kugel' : ht.type === 'vbit' ? 'V-Fräser ' + ht.angle + '°' : 'Schaft'} Ø${ht.diameter}</option>` : '') +
+    const opts = (ht ? `<option value="hdr">aus G-Code: ${ht.type === 'ball' ? 'Kugel' : ht.type === 'vbit' ? 'V-Fräser ' + ht.angle + '°' : ht.type === 'drill' ? 'Bohrer ' + (ht.angle || 118) + '°' : ht.type === 'router' ? 'Konturfräser' : 'Schaft'} Ø${ht.diameter}</option>` : '') +
       store.tools.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
     return `<div class="sf ${i === cur ? 'cur' : ''}">
       <div><div class="nm">${i + 1} · ${esc(f.name)}</div>
@@ -484,7 +484,32 @@ function buildTool() {
     const shM = new THREE.MeshStandardMaterial({ color: 0x9aa7b0, metalness: 0.7, roughness: 0.3 });
     const r = T.r, L = Math.max(T.cut || 0, 2 * r, 3);
     const add = (geo, m, z, rotate = true) => { const o = new THREE.Mesh(geo, m); if (rotate) o.rotation.x = Math.PI / 2; o.position.z = z; g.add(o); };
-    if (T.type === 'ball') {
+    if (T.kind === 'drill') {
+      // Spiralbohrer: Kegelspitze + Spirale (dunkle Wendel angedeutet)
+      const hTip = Math.max(0.05, T.tipLen || r * 0.6);
+      add(new THREE.CylinderGeometry(r, 0.01, hTip, 24), cutM, hTip / 2);
+      const Lb = Math.max(L, 3 * r + hTip);
+      add(new THREE.CylinderGeometry(r, r, Lb - hTip, 24), cutM, hTip + (Lb - hTip) / 2);
+      const helM = new THREE.MeshStandardMaterial({ color: 0x0f766e, metalness: 0.5, roughness: 0.5 });
+      const turns = Math.max(2, Math.round((Lb - hTip) / (Math.PI * 2 * r * 0.55)));
+      for (let k = 0; k < turns; k++) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(r * 1.005, Math.max(0.03, r * 0.12), 6, 24), helM);
+        ring.position.z = hTip + (k + 0.5) * (Lb - hTip) / turns;
+        ring.rotation.x = 0.45;
+        g.add(ring);
+      }
+    } else if (T.kind === 'router') {
+      // Kontur-/Raspelfräser: Zylinder mit Kreuzverzahnung (Ringe angedeutet)
+      add(new THREE.CylinderGeometry(r, r, L, 24), cutM, L / 2);
+      const rasM = new THREE.MeshStandardMaterial({ color: 0x115e59, metalness: 0.5, roughness: 0.6 });
+      const n = Math.max(3, Math.round(L / Math.max(0.3, r * 0.7)));
+      for (let k = 0; k < n; k++) {
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(r * 1.005, Math.max(0.02, r * 0.08), 4, 20), rasM);
+        ring.position.z = (k + 0.5) * L / n;
+        ring.rotation.x = k % 2 ? 0.35 : -0.35;
+        g.add(ring);
+      }
+    } else if (T.type === 'ball') {
       add(new THREE.SphereGeometry(r, 24, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), cutM, r, true);
       add(new THREE.CylinderGeometry(r, r, Math.max(0.01, L - r), 24), cutM, r + (L - r) / 2);
     } else if (T.type === 'vbit') {
